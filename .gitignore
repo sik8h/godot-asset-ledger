@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.godot/
+dist/
+build/
+*.egg-info/

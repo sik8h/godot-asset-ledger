@@ -1,0 +1,78 @@
+{
+  "entries": [
+    {
+      "credit": "Music by Example Composer",
+      "human_edited": false,
+      "kind": "audio",
+      "license": "CC-BY 4.0",
+      "model": "",
+      "notes": "Example entry: third-party asset with attribution.",
+      "origin": "third-party",
+      "path": "assets/audio/theme.ogg",
+      "source_url": "https://example.com/theme",
+      "tool": ""
+    },
+    {
+      "credit": "Example Font by Example Foundry",
+      "human_edited": false,
+      "kind": "font",
+      "license": "SIL OFL 1.1",
+      "model": "",
+      "notes": "",
+      "origin": "third-party",
+      "path": "assets/fonts/ui.ttf",
+      "source_url": "https://example.com/font",
+      "tool": ""
+    },
+    {
+      "credit": "",
+      "human_edited": false,
+      "kind": "model",
+      "license": "Commercial use (tool terms)",
+      "model": "v2.5",
+      "notes": "Example entry: AI-generated 3D model.",
+      "origin": "ai-generated",
+      "path": "assets/models/crate.glb",
+      "source_url": "",
+      "tool": "ExampleGen3D"
+    },
+    {
+      "credit": "",
+      "human_edited": true,
+      "kind": "texture",
+      "license": "Commercial use (tool terms)",
+      "model": "v1",
+      "notes": "Generated base, repainted by hand.",
+      "origin": "ai-assisted",
+      "path": "assets/textures/ground.jpg",
+      "source_url": "",
+      "tool": "ExampleGen"
+    },
+    {
+      "credit": "",
+      "human_edited": false,
+      "kind": "texture",
+      "license": "Commercial use (tool terms)",
+      "model": "v1",
+      "notes": "",
+      "origin": "ai-generated",
+      "path": "assets/textures/hero.png",
+      "source_url": "",
+      "tool": "ExampleGen"
+    },
+    {
+      "credit": "",
+      "human_edited": false,
+      "kind": "texture",
+      "license": "All rights reserved (own work)",
+      "model": "",
+      "notes": "",
+      "origin": "self-made",
+      "path": "assets/textures/logo.svg",
+      "source_url": "",
+      "tool": ""
+    }
+  ],
+  "project": "example-project",
+  "schema_version": 1
+}
