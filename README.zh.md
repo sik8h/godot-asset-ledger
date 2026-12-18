@@ -60,7 +60,7 @@ python ../asset_ledger.py report .
 | 命令 | 作用 |
 |---|---|
 | `init [project]` | 创建空的 `asset-ledger.json`（`--force` 覆盖）。 |
-| `add <文件\|文件夹\|glob>...` | 记录素材。指定文件夹会添加其中全部素材文件；加 `--as-glob` 则记录为一条 `文件夹/**`。重复项会被跳过。`--from-csv 文件` 导入 `export-csv` 写出的 CSV 行（空单元格用其他 `add` 选项补齐）。 |
+| `add <文件\|文件夹\|glob>...` | 记录素材。指定文件夹会添加其中全部素材文件；加 `--as-glob` 则记录为一条 `文件夹/**`。重复项会被跳过。`--from-csv 文件` 导入 `export-csv` 写出的 CSV 行（空单元格用其他 `add` 选项补齐）。`--from-attribution 文件` 从现有的 `ATTRIBUTION.md` 等 Markdown 表格（`File|Source|Author|License` 及其常见变体）导入记录；重复项会被跳过，无法解析的行会按行号报告，退出码为 1。 |
 | `export-csv [project]` | 将台账导出为 CSV 以便用电子表格编辑（`--out 文件`，默认 `asset-ledger.csv`，`-` 输出到标准输出）。可用 `add --from-csv` 重新导入。 |
 | `scan [project]` | 将项目与台账对照审计。发现问题退出码为 1。`--json` 输出机器可读结果，`--exclude 模式`（可重复）追加排除项。 |
 | `report [project]` | 写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`（`--out 目录` 指定位置）。即使审计发现问题也会写出文件；有问题退出码为 1，通过为 0。 |
@@ -118,6 +118,31 @@ python ../asset_ledger.py report .
 Steam 的规则会变化。提交前务必查阅 Steamworks 内容调查的现行文档，
 并自行修改草稿。本工具不构成法律建议。
 
+## Godot 编辑器插件（原型）
+
+一个可选的编辑器包装位于
+[`addons/godot_asset_ledger/`](addons/godot_asset_ledger/)。它添加一个
+**Asset Ledger** 底部面板，带 **Scan** 和 **Report** 按钮，并在面板中
+显示 CLI 的输出和退出码。上面的命令行工具仍是正式接口；插件只是
+调用它。
+
+在 Godot 4 项目中试用：
+
+1. 把 `addons/godot_asset_ledger/` 复制到项目的 `addons/` 文件夹。
+2. 把 `asset_ledger.py` 复制到项目根目录（`res://asset_ledger.py`）
+   或 `res://addons/godot_asset_ledger/asset_ledger.py`。
+3. 在**项目 → 项目设置 → 插件**中启用 **Godot Asset Ledger**。
+4. 打开 **Asset Ledger** 底部面板。**Python** 留空时，Windows 上使用
+   `python`，其他系统使用 `python3`；也可以输入可执行文件名或绝对
+   路径。**Script** 留空时自动检测 `asset_ledger.py`，也可以输入其
+   `res://` 路径或绝对路径。两个值都保存在编辑器设置中。
+5. 点击 **Scan** 审计项目，或点击 **Report** 在项目根目录生成
+   `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`。
+
+需要安装 Python 3.9+。这是原型：命令通过 `OS.execute` 运行，编辑器会
+等到 CLI 结束。台账的创建和编辑暂时请用 CLI（`init`、`add`、
+`export-csv`）完成。
+
 ## 常见问题
 
 **这是法律建议吗？**
@@ -137,9 +162,9 @@ Steam 的规则或任何许可证，也无法判断某个素材是否可以发�
 工具条款）仍然是你的工作。
 
 **它是 Godot 编辑器插件吗？**
-不是。它是一个独立的命令行工具，从编辑器外部读取你的项目
-文件夹。没有需要启用的编辑器面板或插件，本工具的任何部分
-也不会随你的游戏一起发布。
+核心是一个独立的命令行程序，从编辑器外部读取你的项目文件夹。
+`addons/godot_asset_ledger/` 中附带一个可选的原型编辑器包装；它只是
+从底部面板运行 CLI 的 `scan` 和 `report` 命令。
 
 **如何在现有项目中采用它？**
 先运行 `init`，再运行 `scan`：所有没有记录的素材文件都会被

@@ -27,7 +27,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
 
@@ -129,8 +129,13 @@ def validate_entry_path(path_str: str) -> str:
 
 
 @lru_cache(maxsize=512)
-def glob_to_regex(pattern: str) -> "re.Pattern[str]":
-    """Translate a path glob (with ``**``) to a regex over POSIX paths."""
+def glob_to_regex(pattern: str, ignore_case: bool = False) -> "re.Pattern[str]":
+    """Translate a path glob (with ``**``) to a regex over POSIX paths.
+
+    ``ignore_case`` is the Windows fallback: NTFS preserves case but
+    matches case-insensitively, so a ledger written as
+    ``ASSETS/crate.glb`` refers to the same file as ``assets/Crate.GLB``.
+    """
     if pattern.count("**") > MAX_GLOB_STARSTAR:
         raise LedgerError(
             f"glob pattern has too many '**' (max {MAX_GLOB_STARSTAR}): "
@@ -173,13 +178,23 @@ def glob_to_regex(pattern: str) -> "re.Pattern[str]":
         else:
             out.append(re.escape(ch))
             i += 1
-    return re.compile("^" + "".join(out) + "$")
+    flags = re.IGNORECASE if ignore_case else 0
+    return re.compile("^" + "".join(out) + "$", flags)
 
 
 def entry_matches(entry_path: str, rel_path: str) -> bool:
+    """True if a ledger entry covers a project-relative path.
+
+    Exact (case-sensitive) match first; a case-insensitive match also
+    counts, because on Windows the two spellings are the same file and
+    flagging both sides would be a false FAIL.
+    """
     if is_glob(entry_path):
-        return glob_to_regex(entry_path).match(rel_path) is not None
-    return entry_path == rel_path
+        return (glob_to_regex(entry_path).match(rel_path) is not None
+                or glob_to_regex(entry_path, ignore_case=True)
+                .match(rel_path) is not None)
+    return (entry_path == rel_path
+            or entry_path.casefold() == rel_path.casefold())
 
 
 def detect_kind(path_str: str) -> str:
@@ -408,7 +423,20 @@ def parse_csv_entries(text: str, defaults: dict) -> list:
     if not reader.fieldnames:
         raise LedgerError("CSV file is empty; expected a header row with "
                           f"columns: {', '.join(CSV_FIELDS)}")
+    # Strip header whitespace ("path, kind, license" from a hand-edited
+    # or spreadsheet-saved file) and use the stripped names as the row
+    # keys; otherwise row.get("kind") misses the " kind" column and
+    # its values are silently dropped.
     header = [(name or "").strip() for name in reader.fieldnames]
+    reader.fieldnames = header
+    duplicates = sorted({name for name in header
+                         if name and header.count(name) > 1})
+    if duplicates:
+        raise LedgerError(
+            f"CSV header has duplicate column(s): "
+            f"{', '.join(duplicates)}; expected columns: "
+            f"{', '.join(CSV_FIELDS)}"
+        )
     unknown = [name for name in header if name and name not in CSV_FIELDS]
     if unknown:
         raise LedgerError(
@@ -466,6 +494,223 @@ def parse_csv_entries(text: str, defaults: dict) -> list:
 
 
 # --------------------------------------------------------------------------
+# ATTRIBUTION.md / CREDITS table import
+# --------------------------------------------------------------------------
+
+# Header spellings seen in real ATTRIBUTION.md / CREDITS tables, mapped
+# to ledger fields. Keys are normalized: lowercase, alphanumerics only.
+_ATTRIBUTION_COLUMNS = {
+    "file": "path", "files": "path", "path": "path", "asset": "path",
+    "assets": "path", "filename": "path", "filepath": "path",
+    "assetpath": "path", "assetfile": "path",
+    "kind": "kind", "type": "kind", "category": "kind",
+    "origin": "origin", "source type": "origin",
+    "tool": "tool", "aitool": "tool", "generator": "tool",
+    "generatedwith": "tool", "generatedby": "tool",
+    "model": "model", "aimodel": "model",
+    "license": "license", "licence": "license", "licensetype": "license",
+    "author": "author", "creator": "author", "artist": "author",
+    "by": "author", "copyright": "author", "copyrightholder": "author",
+    "owner": "author",
+    "credit": "credit", "credits": "credit", "attribution": "credit",
+    "creditline": "credit",
+    "source": "source", "sourceurl": "source_url", "url": "source_url",
+    "link": "source_url", "originurl": "source_url",
+    "humanedited": "human_edited", "edited": "human_edited",
+    "notes": "notes", "note": "notes", "comment": "notes",
+    "comments": "notes", "remarks": "notes", "fetched": "notes",
+    "date": "notes",
+}
+
+_ORIGIN_ALIASES = {
+    "ai-generated": "ai-generated", "ai generated": "ai-generated",
+    "generated": "ai-generated", "ai": "ai-generated",
+    "ai-assisted": "ai-assisted", "ai assisted": "ai-assisted",
+    "assisted": "ai-assisted",
+    "self-made": "self-made", "self made": "self-made",
+    "own": "self-made", "own work": "self-made",
+    "original": "self-made", "in-house": "self-made",
+    "third-party": "third-party", "third party": "third-party",
+    "external": "third-party", "purchased": "third-party",
+    "free": "third-party", "cc0": "third-party",
+}
+
+
+def _split_table_row(line: str) -> list:
+    """Split a Markdown table row on unescaped pipes."""
+    cells, current, i = [], [], 0
+    text = line.strip()
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text) and text[i + 1] == "|":
+            current.append("|")
+            i += 2
+        elif text[i] == "|":
+            cells.append("".join(current))
+            current = []
+            i += 1
+        else:
+            current.append(text[i])
+            i += 1
+    cells.append("".join(current))
+    if cells and not cells[0].strip():
+        cells = cells[1:]
+    if cells and not cells[-1].strip():
+        cells = cells[:-1]
+    return [c.strip() for c in cells]
+
+
+def _is_separator_row(cells: list) -> bool:
+    return bool(cells) and all(
+        re.fullmatch(r":?-{1,}:?", c.replace(" ", "")) for c in cells)
+
+
+_MD_LINK = re.compile(r"\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_URL = re.compile(r"https?://[^\s)>\]]+")
+
+
+def _clean_cell(text: str) -> str:
+    """Strip Markdown decoration: links keep their text, code/bold off."""
+    text = _MD_LINK.sub(lambda m: m.group(1) or m.group(2), text)
+    text = text.replace("`", "").replace("**", "").replace("__", "")
+    return text.strip().strip("<>").strip()
+
+
+def _cell_url(text: str) -> str:
+    match = _MD_LINK.search(text) or _URL.search(text)
+    if not match:
+        return ""
+    return match.group(2) if match.re is _MD_LINK else match.group(0)
+
+
+def parse_attribution_entries(text: str, defaults: dict):
+    """Parse Markdown attribution tables into (entries, unparsed).
+
+    ``unparsed`` is a list of (line_number, reason) for table rows that
+    could not be converted; the rest still import. Raises LedgerError
+    only when no table with a file/path column exists at all.
+    """
+    lines = text.splitlines()
+    entries, unparsed = [], []
+    found_table = False
+    i = 0
+    while i < len(lines):
+        if "|" not in lines[i] or i + 1 >= len(lines):
+            i += 1
+            continue
+        header_cells = _split_table_row(lines[i])
+        if not _is_separator_row(_split_table_row(lines[i + 1])):
+            i += 1
+            continue
+        columns = []
+        for cell in header_cells:
+            key = re.sub(r"[^a-z0-9 ]", "", cell.lower()).strip()
+            key = re.sub(r"\s+", " ", key)
+            columns.append(
+                _ATTRIBUTION_COLUMNS.get(key)
+                or _ATTRIBUTION_COLUMNS.get(key.replace(" ", "")))
+        if "path" not in columns:
+            i += 2
+            continue
+        found_table = True
+        i += 2
+        while i < len(lines) and "|" in lines[i] and lines[i].strip():
+            line_number = i + 1
+            cells = _split_table_row(lines[i])
+            i += 1
+            if not any(cells):
+                continue
+            if len(cells) != len(columns):
+                unparsed.append((line_number,
+                                 f"expected {len(columns)} cells, "
+                                 f"got {len(cells)}"))
+                continue
+            row = {}
+            for field, cell in zip(columns, cells):
+                if field and cell:
+                    row.setdefault(field, cell)
+            try:
+                entries.append(_attribution_entry(row, defaults))
+            except LedgerError as exc:
+                unparsed.append((line_number, str(exc)))
+    if not found_table:
+        raise LedgerError(
+            "no Markdown table with a File/Path column found; expected "
+            "a table like: | File | Source | Author | License |")
+    return entries, unparsed
+
+
+def _attribution_entry(row: dict, defaults: dict) -> dict:
+    path_str = _clean_cell(row.get("path", "")).replace("\\", "/")
+    if not path_str:
+        raise LedgerError("file/path cell is empty")
+    # "assets/sprites/player/*" style rows stay globs; a trailing
+    # " (12 files)" style annotation is dropped.
+    path_str = re.sub(r"\s+\(\d+ files?\)$", "", path_str)
+
+    notes_parts = []
+    source_raw = row.get("source", "")
+    source_url = _cell_url(row.get("source_url", "")) or _cell_url(source_raw)
+    source_text = _clean_cell(source_raw)
+    if source_text and not _URL.fullmatch(source_text):
+        notes_parts.append(f"Source: {source_text}")
+    author = _clean_cell(row.get("author", ""))
+    credit = _clean_cell(row.get("credit", "")) or author
+    if author and credit != author:
+        notes_parts.append(f"Author: {author}")
+    if row.get("notes"):
+        notes_parts.append(_clean_cell(row["notes"]))
+
+    origin_raw = _clean_cell(row.get("origin", "")).lower()
+    if origin_raw:
+        origin = _ORIGIN_ALIASES.get(origin_raw)
+        if origin is None:
+            raise LedgerError(
+                f"unrecognized origin {origin_raw!r}; use one of: "
+                f"{', '.join(ORIGINS)}")
+    elif defaults.get("origin"):
+        origin = defaults["origin"]
+    else:
+        # Attribution tables list other people's work unless a row
+        # says AI made it (common: "(AI-generated)" in Source/License).
+        blob = " ".join(row.values()).lower()
+        if "ai-assisted" in blob or "ai assisted" in blob:
+            origin = "ai-assisted"
+        elif "ai-generated" in blob or "ai generated" in blob:
+            origin = "ai-generated"
+        else:
+            origin = "third-party"
+
+    kind_raw = _clean_cell(row.get("kind", "")).lower()
+    kind = kind_raw or defaults.get("kind")
+    if kind is None and is_glob(path_str):
+        kind = detect_kind(path_str)
+        if kind == "other":
+            kind = "mixed"
+    human_edited = defaults.get("human_edited", False)
+    if row.get("human_edited"):
+        word = _clean_cell(row["human_edited"]).lower()
+        if word in _TRUE_WORDS:
+            human_edited = True
+        elif word in _FALSE_WORDS:
+            human_edited = False
+        else:
+            raise LedgerError(
+                f"invalid human_edited {word!r}; use true or false")
+    return new_entry(
+        path_str, kind=kind, origin=origin,
+        tool=_clean_cell(row.get("tool", "")) or defaults.get("tool", ""),
+        model=_clean_cell(row.get("model", ""))
+        or defaults.get("model", ""),
+        license_=_clean_cell(row.get("license", ""))
+        or defaults.get("license", ""),
+        credit=credit or defaults.get("credit", ""),
+        source_url=source_url or defaults.get("source_url", ""),
+        human_edited=human_edited,
+        notes="; ".join(notes_parts) or defaults.get("notes", ""),
+    )
+
+
+# --------------------------------------------------------------------------
 # Audit
 # --------------------------------------------------------------------------
 
@@ -476,14 +721,26 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
 
     # Compile each glob once and look exact paths up in a set, instead
     # of re-matching (and re-compiling) every entry per asset file.
+    # Case-insensitive variants are the Windows fallback (see
+    # entry_matches): exact spelling wins, case-only differences still
+    # count as the same file instead of failing both sides.
     exact_paths = {e["path"] for e in entries if not is_glob(e["path"])}
+    folded_paths = {p.casefold() for p in exact_paths}
     glob_res = {e["path"]: glob_to_regex(e["path"])
                 for e in entries if is_glob(e["path"])}
+    glob_res_folded = {p: glob_to_regex(p, ignore_case=True)
+                       for p in glob_res}
+
+    def glob_covers(path: str) -> bool:
+        return (any(regex.match(path) for regex in glob_res.values())
+                or any(regex.match(path)
+                       for regex in glob_res_folded.values()))
 
     unrecorded = [
         a for a in assets
         if a not in exact_paths
-        and not any(regex.match(a) for regex in glob_res.values())
+        and a.casefold() not in folded_paths
+        and not glob_covers(a)
     ]
     missing_license = [
         e["path"] for e in entries if not str(e.get("license", "")).strip()
@@ -495,21 +752,36 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
              or not str(e.get("model", "")).strip())
     ]
     all_files_set = set(all_files)
+    all_files_folded = {f.casefold() for f in all_files}
     dangling = []
     for e in entries:
         p = e["path"]
         if is_glob(p):
-            if not any(glob_res[p].match(f) for f in all_files):
+            if not any(glob_res[p].match(f)
+                       or glob_res_folded[p].match(f) for f in all_files):
                 dangling.append(p)
-        elif p not in all_files_set and not (project / p).exists():
+        elif (p not in all_files_set
+              and p.casefold() not in all_files_folded
+              and not (project / p).exists()):
             dangling.append(p)
 
     path_counts = defaultdict(int)
     for e in entries:
         path_counts[e["path"]] += 1
-    duplicate_entries = sorted(
+    duplicate_entries = {
         p for p, count in path_counts.items() if count > 1
-    )
+    }
+    # Entries differing only by case record the same file on Windows.
+    # Exception: on a case-sensitive filesystem each spelling may be a
+    # distinct real file; if every spelling exact-matches its own
+    # file, they are not duplicates.
+    by_folded = defaultdict(set)
+    for p in exact_paths:
+        by_folded[p.casefold()].add(p)
+    for spellings in by_folded.values():
+        if len(spellings) > 1 and not spellings <= all_files_set:
+            duplicate_entries |= spellings
+    duplicate_entries = sorted(duplicate_entries)
 
     return {
         "assets_found": len(assets),
@@ -635,16 +907,64 @@ def _add_from_csv(args, project: Path, path: Path, ledger: dict) -> int:
     return 0
 
 
-def cmd_add(args) -> int:
-    if bool(args.targets) == bool(args.from_csv):
+def _add_from_attribution(args, project: Path, path: Path,
+                          ledger: dict) -> int:
+    attr_path = Path(args.from_attribution)
+    if not attr_path.is_absolute():
+        attr_path = Path.cwd() / attr_path
+    try:
+        text = attr_path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
         raise LedgerError(
-            "give asset targets, or --from-csv FILE, but not both"
+            f"attribution file is not valid UTF-8 text: {attr_path} "
+            f"({exc}); re-save the file as UTF-8")
+    except OSError as exc:
+        raise LedgerError(
+            f"cannot read attribution file: {attr_path} ({exc})")
+    defaults = {
+        "kind": args.kind, "origin": args.origin, "tool": args.tool,
+        "model": args.model, "license": args.license,
+        "credit": args.credit, "source_url": args.source_url,
+        "human_edited": args.human_edited, "notes": args.notes,
+    }
+    parsed, unparsed = parse_attribution_entries(text, defaults)
+    existing = {e["path"] for e in ledger["entries"]}
+    added, skipped = 0, 0
+    for entry in parsed:
+        if entry["path"] in existing:
+            skipped += 1
+            continue
+        ledger["entries"].append(entry)
+        existing.add(entry["path"])
+        added += 1
+    ledger["entries"].sort(key=lambda e: e["path"])
+    save_ledger(path, ledger)
+    for line_number, reason in unparsed:
+        print(f"warning: line {line_number}: not imported ({reason})",
+              file=sys.stderr)
+    print(f"added {added} entr{'y' if added == 1 else 'ies'} from "
+          f"attribution table, skipped {skipped} already recorded, "
+          f"{len(unparsed)} row(s) not imported; "
+          f"ledger now has {_entry_count(len(ledger['entries']))}")
+    # Rows left behind are a problem the caller should notice.
+    return 1 if unparsed else 0
+
+
+def cmd_add(args) -> int:
+    sources = [bool(args.targets), bool(args.from_csv),
+               bool(args.from_attribution)]
+    if sum(sources) != 1:
+        raise LedgerError(
+            "give asset targets, --from-csv FILE, or "
+            "--from-attribution FILE (exactly one)"
         )
     project = resolve_project(args.project)
     path = ledger_path(project, args.ledger)
     ledger = load_ledger(path)
     if args.from_csv:
         return _add_from_csv(args, project, path, ledger)
+    if args.from_attribution:
+        return _add_from_attribution(args, project, path, ledger)
     existing = {e["path"] for e in ledger["entries"]}
 
     # Validate every target before writing anything.
@@ -685,7 +1005,8 @@ def cmd_add(args) -> int:
             if kind == "other":
                 kind = "mixed"
         ledger["entries"].append(new_entry(
-            path_str, kind=kind, origin=args.origin, tool=args.tool,
+            path_str, kind=kind, origin=args.origin or "self-made",
+            tool=args.tool,
             model=args.model, license_=args.license, credit=args.credit,
             source_url=args.source_url, human_edited=args.human_edited,
             notes=args.notes,
@@ -1010,22 +1331,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.set_defaults(func=cmd_init)
 
     p_add = sub.add_parser(
-        "add", help="add a file, a folder (bulk), a glob pattern, or "
-                    "rows from a CSV file (--from-csv)")
+        "add", help="add a file, a folder (bulk), a glob pattern, "
+                    "rows from a CSV file (--from-csv), or rows from an "
+                    "ATTRIBUTION.md table (--from-attribution)")
     p_add.add_argument("targets", nargs="*",
                        help="file, folder, or glob (e.g. 'assets/textures/**')")
     p_add.add_argument("--from-csv", default=None, metavar="FILE",
                        help="import entries from a CSV file (as written by "
                             "export-csv); blank cells fall back to the "
                             "other add options, duplicates are skipped")
+    p_add.add_argument("--from-attribution", default=None, metavar="FILE",
+                       help="import entries from a Markdown attribution "
+                            "table (File|Source|Author|License and common "
+                            "variants); duplicates are skipped, rows that "
+                            "cannot be parsed are reported by line number "
+                            "and the exit code is 1")
     p_add.add_argument("--project", default=".",
                        help="project directory (default: current directory)")
     p_add.add_argument("--ledger", default=None,
                        help=f"ledger file (default: <project>/{LEDGER_NAME})")
     p_add.add_argument("--kind", choices=KINDS, default=None,
                        help="asset kind (default: detected from extension)")
-    p_add.add_argument("--origin", choices=ORIGINS, default="self-made",
-                       help="where the asset came from (default: self-made)")
+    p_add.add_argument("--origin", choices=ORIGINS, default=None,
+                       help="where the asset came from (default: self-made; "
+                            "for --from-attribution, third-party unless a "
+                            "row says AI made it)")
     p_add.add_argument("--tool", default="", help="generation tool, if AI")
     p_add.add_argument("--model", default="", help="generation model, if AI")
     p_add.add_argument("--license", default="", help="license name")
@@ -1076,7 +1406,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _force_utf8_output() -> None:
+    """Make stdout/stderr UTF-8 so printing paths never crashes.
+
+    A Windows console in a legacy code page (e.g. cp949) cannot encode
+    emoji or other characters outside it; printing such a path raised
+    UnicodeEncodeError and aborted the command. ``errors="replace"``
+    keeps output going even if reconfiguration is only partial.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main(argv=None) -> int:
+    _force_utf8_output()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):

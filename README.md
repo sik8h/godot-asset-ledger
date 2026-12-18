@@ -62,7 +62,7 @@ python ../asset_ledger.py report .
 | Command | What it does |
 |---|---|
 | `init [project]` | Create an empty `asset-ledger.json` (`--force` to overwrite). |
-| `add <file\|folder\|glob>...` | Record assets. A folder adds every asset file under it; `--as-glob` records the folder as one `folder/**` entry. Duplicates are skipped. `--from-csv FILE` imports rows from a CSV written by `export-csv` (blank cells fall back to the other `add` options). |
+| `add <file\|folder\|glob>...` | Record assets. A folder adds every asset file under it; `--as-glob` records the folder as one `folder/**` entry. Duplicates are skipped. `--from-csv FILE` imports rows from a CSV written by `export-csv` (blank cells fall back to the other `add` options). `--from-attribution FILE` imports rows from an existing Markdown credits table (ATTRIBUTION.md style). |
 | `export-csv [project]` | Export the ledger to CSV for spreadsheet editing (`--out FILE`, default `asset-ledger.csv`; `-` for stdout). Re-import with `add --from-csv`. The file starts with a UTF-8 BOM so Excel opens non-ASCII text correctly; `add --from-csv` accepts it with or without the BOM. |
 | `scan [project]` | Audit the project against the ledger. Exit 1 if problems are found. `--json` for machine-readable output, `--exclude PATTERN` (repeatable) for extra exclusions. |
 | `report [project]` | Write `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` (`--out DIR` to choose where). Files are written even when the audit fails; exit 1 if problems are found, 0 if the audit passes. |
@@ -121,6 +121,35 @@ Steam's rules change. Always check the current Steamworks Content Survey
 documentation before submitting, and edit the draft yourself. This tool is
 not legal advice.
 
+## Godot editor plugin (prototype)
+
+An optional editor wrapper lives in
+[`addons/godot_asset_ledger/`](addons/godot_asset_ledger/). It adds an
+**Asset Ledger** bottom panel with **Scan** and **Report** buttons and shows
+the CLI output and exit code in the panel. The command-line tool above
+remains the canonical interface; the plugin only calls it.
+
+To try it in a Godot 4 project:
+
+1. Copy `addons/godot_asset_ledger/` into your project's `addons/` folder.
+2. Copy `asset_ledger.py` to the project root
+   (`res://asset_ledger.py`) or into
+   `res://addons/godot_asset_ledger/asset_ledger.py`.
+3. Enable **Godot Asset Ledger** under
+   **Project → Project Settings → Plugins**.
+4. Open the **Asset Ledger** bottom panel. Leave **Python** empty to use
+   `python` on Windows or `python3` elsewhere, or enter an executable name
+   or absolute path. Leave **Script** empty to auto-detect
+   `asset_ledger.py`, or enter its `res://` or absolute path. Both values
+   are stored in Editor Settings.
+5. Click **Scan** to audit the project, or **Report** to generate
+   `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` in the project
+   root.
+
+Python 3.9+ must be installed. This is a prototype: commands run through
+`OS.execute`, so the editor waits until the CLI finishes. Create and edit
+the ledger with the CLI (`init`, `add`, `export-csv`) for now.
+
 ## FAQ
 
 **Is this legal advice?**
@@ -140,9 +169,10 @@ is true. Keeping the evidence behind each record (receipts, license texts,
 tool terms) is still your job.
 
 **Is it a Godot editor plugin?**
-No. It is a standalone command-line tool that reads your project folder
-from outside the editor. There is no editor dock or plugin to enable, and
-nothing from this tool ships inside your game.
+The core tool is a standalone command-line program that reads your project
+folder from outside the editor. An optional prototype editor wrapper is
+included under `addons/godot_asset_ledger/`; it only runs the CLI's
+`scan` and `report` commands from a bottom panel.
 
 **How do I adopt it in an existing project?**
 Run `init`, then run `scan`: every asset file without a record is listed,

@@ -67,7 +67,7 @@ python ../asset_ledger.py report .
 | Comando | Qué hace |
 |---|---|
 | `init [project]` | Crea un `asset-ledger.json` vacío (`--force` para sobrescribir). |
-| `add <archivo\|carpeta\|glob>...` | Registra recursos. Una carpeta añade todos los archivos de recursos que contiene; `--as-glob` la registra como una sola entrada `carpeta/**`. Los duplicados se omiten. `--from-csv ARCHIVO` importa filas de un CSV escrito por `export-csv` (las celdas vacías se completan con las demás opciones de `add`). |
+| `add <archivo\|carpeta\|glob>...` | Registra recursos. Una carpeta añade todos los archivos de recursos que contiene; `--as-glob` la registra como una sola entrada `carpeta/**`. Los duplicados se omiten. `--from-csv ARCHIVO` importa filas de un CSV escrito por `export-csv` (las celdas vacías se completan con las demás opciones de `add`). `--from-attribution ARCHIVO` importa registros desde una tabla Markdown existente, como un `ATTRIBUTION.md` (`File|Source|Author|License` y variantes habituales); los duplicados se omiten y las filas que no se pueden interpretar se informan por número de línea, con código de salida 1. |
 | `export-csv [project]` | Exporta el registro a CSV para editarlo en una hoja de cálculo (`--out ARCHIVO`, por defecto `asset-ledger.csv`; `-` para la salida estándar). Se reimporta con `add --from-csv`. |
 | `scan [project]` | Audita el proyecto contra el registro. Código de salida 1 si encuentra problemas. `--json` para salida legible por máquina, `--exclude PATRÓN` (repetible) para exclusiones extra. |
 | `report [project]` | Escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` (`--out DIR` para elegir dónde). Los archivos se escriben aunque la auditoría falle; código de salida 1 si hay problemas, 0 si pasa. |
@@ -132,6 +132,39 @@ Las reglas de Steam cambian. Consulta siempre la documentación
 vigente de la encuesta de contenido de Steamworks antes de enviar y
 edita el borrador tú mismo. Esta herramienta no es asesoramiento legal.
 
+## Complemento del editor de Godot (prototipo)
+
+Un envoltorio opcional para el editor vive en
+[`addons/godot_asset_ledger/`](addons/godot_asset_ledger/). Añade un
+panel inferior **Asset Ledger** con botones **Scan** y **Report**, y
+muestra la salida y el código de salida de la CLI en el panel. La
+herramienta de línea de comandos anterior sigue siendo la interfaz
+principal; el complemento solo la llama.
+
+Para probarlo en un proyecto de Godot 4:
+
+1. Copia `addons/godot_asset_ledger/` en la carpeta `addons/` de tu
+   proyecto.
+2. Copia `asset_ledger.py` en la raíz del proyecto
+   (`res://asset_ledger.py`) o en
+   `res://addons/godot_asset_ledger/asset_ledger.py`.
+3. Activa **Godot Asset Ledger** en
+   **Proyecto → Configuración del proyecto → Complementos**.
+4. Abre el panel inferior **Asset Ledger**. Deja **Python** vacío para
+   usar `python` en Windows o `python3` en el resto, o escribe un
+   nombre de ejecutable o una ruta absoluta. Deja **Script** vacío para
+   detectar `asset_ledger.py` automáticamente, o escribe su ruta
+   `res://` o absoluta. Ambos valores se guardan en los ajustes del
+   editor.
+5. Haz clic en **Scan** para auditar el proyecto, o en **Report** para
+   generar `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` en la
+   raíz del proyecto.
+
+Debe estar instalado Python 3.9+. Es un prototipo: los comandos se
+ejecutan mediante `OS.execute`, así que el editor espera hasta que la
+CLI termina. Por ahora crea y edita el registro con la CLI (`init`,
+`add`, `export-csv`).
+
 ## Preguntas frecuentes
 
 **¿Esto es asesoramiento legal?**
@@ -154,10 +187,11 @@ cada registro (recibos, textos de licencia, términos de la
 herramienta) sigue siendo tu trabajo.
 
 **¿Es un complemento del editor de Godot?**
-No. Es una herramienta de línea de comandos independiente que
-lee la carpeta de tu proyecto desde fuera del editor. No hay
-panel ni complemento que activar, y nada de esta herramienta se
-incluye en tu juego.
+El núcleo es un programa de línea de comandos independiente que lee la
+carpeta de tu proyecto desde fuera del editor. Se incluye un envoltorio
+opcional en prototipo para el editor en
+`addons/godot_asset_ledger/`; solo ejecuta los comandos `scan` y
+`report` de la CLI desde un panel inferior.
 
 **¿Cómo lo adopto en un proyecto existente?**
 Ejecuta `init` y después `scan`: todos los archivos de recursos

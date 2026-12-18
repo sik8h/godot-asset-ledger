@@ -5,6 +5,29 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-18
+
+### Added
+
+- Godot editor plugin prototype in `addons/godot_asset_ledger/`: an
+  **Asset Ledger** bottom panel with **Scan** and **Report** buttons that
+  runs the CLI and shows its output and exit code. The CLI remains the
+  canonical interface; Python 3.9+ must be installed.
+- `add --from-attribution FILE` imports entries from an existing Markdown
+  attribution table (such as `ATTRIBUTION.md`, `File|Source|Author|License`
+  and common column variants). Duplicates are skipped; rows that cannot be
+  parsed are reported by line number and the exit code is 1.
+
+### Fixed
+
+- Windows: ledger paths that differ from real files only by letter case no
+  longer fail `scan` as both unrecorded and dangling (exact matches still
+  win).
+- CSV import: header names with surrounding whitespace
+  (`path, kind, license`) no longer silently drop their columns.
+- Legacy-codepage consoles (such as cp949): paths with characters outside
+  the console encoding no longer abort output with `UnicodeEncodeError`.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added

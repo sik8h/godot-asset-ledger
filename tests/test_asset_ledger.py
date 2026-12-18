@@ -502,13 +502,136 @@ class TestCsv(LedgerTestCase):
         code, err = self.run_quiet(
             ["add", "--project", str(self.project)])
         self.assertEqual(code, 2)
-        self.assertIn("not both", err)
+        self.assertIn("exactly one", err)
         csv_path = self.write_csv("path\nassets/a.png\n")
         code, err = self.run_quiet(
             ["add", "assets/a.png", "--from-csv", str(csv_path),
              "--project", str(self.project)])
         self.assertEqual(code, 2)
-        self.assertIn("not both", err)
+        self.assertIn("exactly one", err)
+
+
+class TestAttribution(LedgerTestCase):
+    def write_attr(self, text, name="ATTRIBUTION.md"):
+        path = self.project / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def run_quiet(self, argv):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = al.main(argv)
+        return code, err.getvalue()
+
+    def test_import_common_table(self):
+        self.init()
+        attr = self.write_attr(
+            "# Attribution\n\n"
+            "| File(s) | Source | Author | License | Fetched |\n"
+            "|---|---|---|---|---|\n"
+            "| assets/sprites/player/* | https://kenney.nl/assets/x "
+            "| Kenney | CC0 | 2026-06-10 |\n"
+            "| `assets/music/theme.ogg` | [Kevin MacLeod]"
+            "(https://incompetech.com/x) | Kevin MacLeod | CC-BY 4.0 | |\n"
+            "| assets/art/capsule.png | (AI-generated) | GenTool "
+            "| AI-generated — disclosure required | |\n")
+        code, err = self.run_quiet(
+            ["add", "--from-attribution", str(attr),
+             "--project", str(self.project)])
+        self.assertEqual(code, 0, err)
+        entries = {e["path"]: e for e in self.ledger()["entries"]}
+        kenney = entries["assets/sprites/player/*"]
+        self.assertEqual(kenney["origin"], "third-party")
+        self.assertEqual(kenney["license"], "CC0")
+        self.assertEqual(kenney["credit"], "Kenney")
+        self.assertEqual(kenney["source_url"], "https://kenney.nl/assets/x")
+        self.assertEqual(kenney["kind"], "mixed")
+        theme = entries["assets/music/theme.ogg"]
+        self.assertEqual(theme["kind"], "audio")
+        self.assertEqual(theme["source_url"], "https://incompetech.com/x")
+        capsule = entries["assets/art/capsule.png"]
+        self.assertEqual(capsule["origin"], "ai-generated")
+        self.assertEqual(capsule["kind"], "texture")
+
+    def test_import_header_variants_and_defaults(self):
+        self.init()
+        attr = self.write_attr(
+            "| Asset | Creator | Licence | Notes |\n"
+            "| --- | --- | --- | --- |\n"
+            "| assets/hero.png | Jane \\| Doe | MIT | repainted |\n")
+        code, err = self.run_quiet(
+            ["add", "--from-attribution", str(attr),
+             "--project", str(self.project), "--tool", "FallbackTool"])
+        self.assertEqual(code, 0, err)
+        entry = self.ledger()["entries"][0]
+        self.assertEqual(entry["credit"], "Jane | Doe")
+        self.assertEqual(entry["license"], "MIT")
+        self.assertEqual(entry["tool"], "FallbackTool")
+        self.assertIn("repainted", entry["notes"])
+
+    def test_unparsed_rows_report_line_numbers_others_import(self):
+        self.init()
+        attr = self.write_attr(
+            "| File | License |\n"          # line 1
+            "|---|---|\n"                    # line 2
+            "| assets/ok.png | CC0 |\n"      # line 3
+            "| ../escape.png | CC0 |\n"      # line 4: bad path
+            "| assets/short.png |\n"         # line 5: cell count
+            "|  | CC0 |\n")                  # line 6: empty path
+        code, err = self.run_quiet(
+            ["add", "--from-attribution", str(attr),
+             "--project", str(self.project)])
+        self.assertEqual(code, 1)
+        self.assertIn("line 4", err)
+        self.assertIn("line 5", err)
+        self.assertIn("line 6", err)
+        paths = [e["path"] for e in self.ledger()["entries"]]
+        self.assertEqual(paths, ["assets/ok.png"])
+
+    def test_duplicates_skipped_existing_and_within_file(self):
+        self.init()
+        self.write_asset("assets/hero.png")
+        al.main(["add", "assets/hero.png", "--project", str(self.project),
+                 "--license", "Own work"])
+        attr = self.write_attr(
+            "| File | License |\n|---|---|\n"
+            "| assets/hero.png | CC0 |\n"
+            "| assets/new.glb | CC0 |\n"
+            "| assets/new.glb | CC0 |\n")
+        code, err = self.run_quiet(
+            ["add", "--from-attribution", str(attr),
+             "--project", str(self.project)])
+        self.assertEqual(code, 0, err)
+        entries = {e["path"]: e for e in self.ledger()["entries"]}
+        self.assertEqual(sorted(entries),
+                         ["assets/hero.png", "assets/new.glb"])
+        # Existing entry is not overwritten by the table row.
+        self.assertEqual(entries["assets/hero.png"]["license"], "Own work")
+
+    def test_no_table_and_missing_file_are_errors(self):
+        self.init()
+        attr = self.write_attr("# Credits\n\nThanks to everyone.\n")
+        code, err = self.run_quiet(
+            ["add", "--from-attribution", str(attr),
+             "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("no Markdown table", err)
+        code, err = self.run_quiet(
+            ["add", "--from-attribution", str(self.project / "nope.md"),
+             "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read attribution", err)
+        self.assertEqual(self.ledger()["entries"], [])
+
+    def test_explicit_origin_option_overrides_inference(self):
+        self.init()
+        attr = self.write_attr(
+            "| File | Author | License |\n|---|---|---|\n"
+            "| assets/a.png | Someone | CC0 |\n")
+        code, err = self.run_quiet(
+            ["add", "--from-attribution", str(attr),
+             "--project", str(self.project), "--origin", "self-made"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.ledger()["entries"][0]["origin"], "self-made")
 
 
 class TestTextLocalizationKinds(LedgerTestCase):
@@ -701,6 +824,103 @@ class TestSecurityFixes(LedgerTestCase):
             self.assertTrue(cell.startswith("'"), raw)
             self.assertEqual(al._uncsv_cell(cell), raw)
         self.assertEqual(al._csv_cell(" plain text"), " plain text")
+
+
+class TestWindowsFixes(LedgerTestCase):
+    """Regressions for Windows conditions reproduced on Linux."""
+
+    def write_ledger(self, entries):
+        (self.project / al.LEDGER_NAME).write_text(json.dumps({
+            "schema_version": al.SCHEMA_VERSION,
+            "project": "test",
+            "entries": entries,
+        }), encoding="utf-8")
+
+    def entry(self, path, **overrides):
+        base = {"path": path, "kind": "model", "origin": "self-made",
+                "tool": "", "model": "", "license": "own",
+                "credit": "", "source_url": "", "human_edited": False,
+                "notes": ""}
+        base.update(overrides)
+        return base
+
+    def test_case_only_path_difference_is_not_a_failure(self):
+        # NTFS: ASSETS/crate.glb and assets/Crate.GLB are one file.
+        self.write_asset("assets/Crate.GLB")
+        self.write_ledger([self.entry("ASSETS/crate.glb")])
+        self.assertEqual(al.main(["scan", str(self.project)]), 0)
+
+    def test_case_only_glob_difference_is_not_a_failure(self):
+        self.write_asset("assets/Crate.GLB")
+        self.write_ledger([self.entry("ASSETS/*.glb")])
+        self.assertEqual(al.main(["scan", str(self.project)]), 0)
+
+    def test_entry_matches_exact_first_then_case_insensitive(self):
+        self.assertTrue(al.entry_matches("assets/a.png", "assets/a.png"))
+        self.assertTrue(al.entry_matches("ASSETS/A.PNG", "assets/a.png"))
+        self.assertTrue(al.entry_matches("Assets/**", "assets/sub/b.glb"))
+        self.assertFalse(al.entry_matches("assets/a.png", "assets/b.png"))
+        self.assertFalse(al.entry_matches("assets/*.png", "assets/b.glb"))
+
+    def test_case_variant_entries_are_duplicates(self):
+        self.write_asset("assets/Crate.GLB")
+        self.write_ledger([self.entry("assets/Crate.GLB"),
+                           self.entry("ASSETS/crate.glb")])
+        ledger = al.load_ledger(self.project / al.LEDGER_NAME)
+        result = al.audit(self.project, ledger)
+        self.assertEqual(result["duplicate_entries"],
+                         ["ASSETS/crate.glb", "assets/Crate.GLB"])
+        self.assertEqual(result["unrecorded_files"], [])
+        self.assertEqual(result["dangling_entries"], [])
+
+    def test_case_variants_with_distinct_files_are_not_duplicates(self):
+        # On a case-sensitive filesystem both spellings can be real,
+        # distinct files; exact matches win and nothing is flagged.
+        self.write_asset("assets/Crate.GLB")
+        self.write_asset("ASSETS/crate.glb")
+        if len(list((self.project / "assets").iterdir())) != 1:
+            self.skipTest("filesystem is case-insensitive")
+        self.write_ledger([self.entry("assets/Crate.GLB"),
+                           self.entry("ASSETS/crate.glb")])
+        self.assertEqual(al.main(["scan", str(self.project)]), 0)
+
+    def test_csv_header_whitespace_keeps_columns(self):
+        self.init()
+        csv_path = self.project / "spaced.csv"
+        csv_path.write_text(
+            "path, kind, origin, license\n"
+            "assets/Crate.GLB, model, self-made, MIT\n",
+            encoding="utf-8")
+        code = al.main(["add", "--from-csv", str(csv_path),
+                        "--project", str(self.project)])
+        self.assertEqual(code, 0)
+        entry = self.ledger()["entries"][0]
+        self.assertEqual(entry["kind"], "model")
+        self.assertEqual(entry["license"], "MIT")
+
+    def test_csv_duplicate_header_after_stripping_is_an_error(self):
+        self.init()
+        csv_path = self.project / "dup.csv"
+        csv_path.write_text("path, path\nassets/a.png, assets/b.png\n",
+                            encoding="utf-8")
+        code = al.main(["add", "--from-csv", str(csv_path),
+                        "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertEqual(self.ledger()["entries"], [])
+
+    def test_legacy_codepage_stdout_does_not_crash_on_emoji_path(self):
+        # A cp949 Windows console cannot encode the emoji in this
+        # path; main() must switch output to UTF-8 instead of dying
+        # with UnicodeEncodeError mid-scan.
+        self.write_asset("assets/🎮게임/hero.png")
+        self.init()
+        raw = io.BytesIO()
+        console = io.TextIOWrapper(raw, encoding="cp949")
+        with contextlib.redirect_stdout(console):
+            code = al.main(["scan", str(self.project)])
+        console.flush()
+        self.assertEqual(code, 1)  # unrecorded file, not a crash
+        self.assertIn("🎮게임", raw.getvalue().decode("utf-8"))
 
 
 class TestEntryCountWording(unittest.TestCase):

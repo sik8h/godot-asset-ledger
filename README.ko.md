@@ -61,7 +61,7 @@ python ../asset_ledger.py report .
 | 명령 | 하는 일 |
 |---|---|
 | `init [project]` | 빈 `asset-ledger.json` 생성 (`--force`로 덮어쓰기). |
-| `add <파일\|폴더\|glob>...` | 에셋 기록. 폴더는 안의 에셋 파일을 전부 추가하고, `--as-glob`을 주면 `폴더/**` 한 줄로 기록합니다. 중복은 건너뜁니다. `--from-csv 파일`은 `export-csv`로 뽑은 CSV 행을 가져옵니다(빈 칸은 다른 `add` 옵션으로 채움). |
+| `add <파일\|폴더\|glob>...` | 에셋 기록. 폴더는 안의 에셋 파일을 전부 추가하고, `--as-glob`을 주면 `폴더/**` 한 줄로 기록합니다. 중복은 건너뜁니다. `--from-csv 파일`은 `export-csv`로 뽑은 CSV 행을 가져옵니다(빈 칸은 다른 `add` 옵션으로 채움). `--from-attribution 파일`은 기존 마크다운 크레딧 표(ATTRIBUTION.md 형식)에서 행을 가져옵니다. |
 | `export-csv [project]` | 장부를 스프레드시트 편집용 CSV로 내보내기 (`--out 파일`, 기본 `asset-ledger.csv`, `-`는 표준출력). `add --from-csv`로 다시 가져옵니다. 파일 맨 앞에 UTF-8 BOM이 붙어 있어 엑셀에서 한글 등 비ASCII 문자가 깨지지 않으며, `add --from-csv`는 BOM이 있어도 없어도 읽습니다. |
 | `scan [project]` | 장부와 프로젝트 대조 검사. 문제 있으면 종료코드 1. `--json` 기계용 출력, `--exclude 패턴`(반복 가능) 추가 제외. |
 | `report [project]` | `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, `AUDIT.md` 생성 (`--out 폴더`로 위치 지정). 검사에서 문제가 나와도 파일은 생성되며, 문제 있으면 종료코드 1, 통과하면 0. |
@@ -119,6 +119,35 @@ python ../asset_ledger.py report .
 Steam 규칙은 바뀝니다. 제출 전에 Steamworks 콘텐츠 설문의 현행 문서를
 반드시 확인하고, 초안은 직접 고치세요. 이 도구는 법률 자문이 아닙니다.
 
+## Godot 에디터 플러그인 (시제품)
+
+선택 사항인 에디터 래퍼가
+[`addons/godot_asset_ledger/`](addons/godot_asset_ledger/)에 있습니다.
+**Asset Ledger** 하단 패널에 **Scan**·**Report** 버튼을 추가하고, CLI
+출력과 종료코드를 패널에 표시합니다. 정본 인터페이스는 위 명령줄
+도구이며, 플러그인은 그것을 호출할 뿐입니다.
+
+Godot 4 프로젝트에서 시험하려면:
+
+1. `addons/godot_asset_ledger/`를 프로젝트의 `addons/` 폴더에 복사합니다.
+2. `asset_ledger.py`를 프로젝트 루트(`res://asset_ledger.py`)나
+   `res://addons/godot_asset_ledger/asset_ledger.py`에 복사합니다.
+3. **프로젝트 → 프로젝트 설정 → 플러그인**에서
+   **Godot Asset Ledger**를 켭니다.
+4. **Asset Ledger** 하단 패널을 엽니다. **Python** 칸을 비우면
+   Windows에서는 `python`, 그 외에서는 `python3`를 쓰며, 실행 파일
+   이름이나 절대 경로를 직접 넣을 수도 있습니다. **Script** 칸을
+   비우면 `asset_ledger.py`를 자동으로 찾고, `res://` 경로 또는
+   절대 경로를 직접 넣을 수도 있습니다. 두 값은 에디터 설정에
+   저장됩니다.
+5. **Scan**을 눌러 프로젝트를 검사하거나, **Report**를 눌러 프로젝트
+   루트에 `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, `AUDIT.md`를
+   생성합니다.
+
+Python 3.9 이상이 설치돼 있어야 합니다. 시제품이라 `OS.execute`로
+명령을 실행하므로 CLI가 끝날 때까지 에디터가 기다립니다. 장부 생성과
+편집은 당분간 CLI(`init`, `add`, `export-csv`)로 하세요.
+
 ## 자주 묻는 질문
 
 **법률 자문인가요?**
@@ -138,9 +167,10 @@ Steam 규칙이나 라이선스를 대신 해석하지 않으며, 특정 에셋�
 근거를 보관하는 일은 여전히 본인 몫입니다.
 
 **Godot 에디터 플러그인인가요?**
-아닙니다. 에디터 밖에서 프로젝트 폴더를 읽는 독립 명령줄 도구입니다.
-켜야 할 에디터 패널이나 플러그인이 없고, 이 도구의 어떤 부분도 게임에
-실리지 않습니다.
+핵심 도구는 에디터 밖에서 프로젝트 폴더를 읽는 독립 명령줄
+프로그램입니다. 선택 사항인 시제품 에디터 래퍼가
+`addons/godot_asset_ledger/`에 들어 있으며, 하단 패널에서 CLI의
+`scan`·`report` 명령만 실행합니다.
 
 **기존 프로젝트에는 어떻게 도입하나요?**
 `init` 후 `scan`을 실행하면 기록 없는 에셋 파일이 전부 나열되어, 남은
