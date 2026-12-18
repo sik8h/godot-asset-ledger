@@ -69,8 +69,10 @@ python ../asset_ledger.py report .
 | `init [project]` | Crea un `asset-ledger.json` vacío (`--force` para sobrescribir). |
 | `add <archivo\|carpeta\|glob>...` | Registra recursos. Una carpeta añade todos los archivos de recursos que contiene; `--as-glob` la registra como una sola entrada `carpeta/**`. Los duplicados se omiten. `--from-csv ARCHIVO` importa filas de un CSV escrito por `export-csv` (las celdas vacías se completan con las demás opciones de `add`). `--from-attribution ARCHIVO` importa registros desde una tabla Markdown existente, como un `ATTRIBUTION.md` (`File|Source|Author|License` y variantes habituales); los duplicados se omiten y las filas que no se pueden interpretar se informan por número de línea, con código de salida 1. |
 | `export-csv [project]` | Exporta el registro a CSV para editarlo en una hoja de cálculo (`--out ARCHIVO`, por defecto `asset-ledger.csv`; `-` para la salida estándar). Se reimporta con `add --from-csv`. |
-| `scan [project]` | Audita el proyecto contra el registro. Código de salida 1 si encuentra problemas. `--json` para salida legible por máquina, `--exclude PATRÓN` (repetible) para exclusiones extra. |
+| `scan [project]` | Audita el proyecto contra el registro. Código de salida 1 si encuentra problemas. `--json` para salida legible por máquina, `--exclude PATRÓN` (repetible) para exclusiones extra. `--format github` imprime anotaciones `::error` de GitHub Actions (una por problema) para CI. |
 | `report [project]` | Escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` (`--out DIR` para elegir dónde). Los archivos se escriben aunque la auditoría falle; código de salida 1 si hay problemas, 0 si pasa. Con `--format html` escribe un único archivo autocontenido `ASSET_LEDGER_REPORT.html` (auditoría, lista de entradas y resumen de divulgación de IA; sin recursos externos) en lugar de los tres archivos Markdown. |
+| `merge OTRO_REGISTRO` | Fusiona otro registro en el de este proyecto: las rutas nuevas se añaden, las entradas idénticas se omiten y los conflictos de la misma ruta se informan conservando la entrada existente (código de salida 1 si hay algún conflicto). `--dry-run` informa sin escribir; `--json` para salida legible por máquina. |
+| `diff OTRO_REGISTRO` | Compara otro registro con el de este proyecto sin escribir: entradas solo en el otro, solo en este y cambios campo a campo. Código de salida 0 si son idénticos, 1 si difieren; `--json` para salida legible por máquina. |
 
 `--help` funciona en cada comando; `--version` muestra la versión.
 
@@ -136,8 +138,7 @@ edita el borrador tú mismo. Esta herramienta no es asesoramiento legal.
 
 Un envoltorio opcional para el editor vive en
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/). Añade un
-panel inferior **Asset Ledger** con controles **Add**, **Scan** y
-**Report**, y
+panel inferior **Asset Ledger** con controles **Add**, **Scan**, **Report** y **HTML Report**, y
 muestra la salida y el código de salida de la CLI en el panel. La
 herramienta de línea de comandos anterior sigue siendo la interfaz
 principal; el complemento solo la llama.
@@ -163,7 +164,10 @@ Para probarlo en un proyecto de Godot 4:
    campo Path o License). El resultado aparece en la salida del panel.
 6. Haz clic en **Scan** para auditar el proyecto, o en **Report** para
    generar `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` en la
-   raíz del proyecto.
+   raíz del proyecto. **HTML Report** genera en su lugar un único
+   archivo autocontenido `ASSET_LEDGER_REPORT.html` en la raíz del
+   proyecto, muestra su ruta en el panel y activa **Open HTML** para
+   abrirlo en el navegador.
 
 Debe estar instalado Python 3.9+. Es un prototipo: los comandos se
 ejecutan mediante `OS.execute`, así que el editor espera hasta que la

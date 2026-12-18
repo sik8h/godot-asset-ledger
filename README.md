@@ -64,8 +64,10 @@ python ../asset_ledger.py report .
 | `init [project]` | Create an empty `asset-ledger.json` (`--force` to overwrite). |
 | `add <file\|folder\|glob>...` | Record assets. A folder adds every asset file under it; `--as-glob` records the folder as one `folder/**` entry. Duplicates are skipped. `--from-csv FILE` imports rows from a CSV written by `export-csv` (blank cells fall back to the other `add` options). `--from-attribution FILE` imports rows from an existing Markdown credits table (ATTRIBUTION.md style). |
 | `export-csv [project]` | Export the ledger to CSV for spreadsheet editing (`--out FILE`, default `asset-ledger.csv`; `-` for stdout). Re-import with `add --from-csv`. The file starts with a UTF-8 BOM so Excel opens non-ASCII text correctly; `add --from-csv` accepts it with or without the BOM. |
-| `scan [project]` | Audit the project against the ledger. Exit 1 if problems are found. `--json` for machine-readable output, `--exclude PATTERN` (repeatable) for extra exclusions. |
+| `scan [project]` | Audit the project against the ledger. Exit 1 if problems are found. `--json` for machine-readable output, `--exclude PATTERN` (repeatable) for extra exclusions. `--format github` prints GitHub Actions `::error` annotations (one per problem) for CI. |
 | `report [project]` | Write `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` (`--out DIR` to choose where). Files are written even when the audit fails; exit 1 if problems are found, 0 if the audit passes. `--format html` writes one self-contained `ASSET_LEDGER_REPORT.html` (audit, entry list, and AI disclosure summary; no external resources) instead of the three Markdown files. |
+| `merge OTHER_LEDGER` | Merge another ledger into this project's: new paths are added, identical entries skipped, and same-path conflicts are reported with the existing entry kept (exit 1 if any conflict). `--dry-run` reports without writing; `--json` for machine-readable output. |
+| `diff OTHER_LEDGER` | Compare another ledger against this project's without writing: entries only in the other ledger, only in this one, and field-by-field changes. Exit 0 when identical, 1 when different; `--json` for machine-readable output. |
 
 `--help` works on every command; `--version` prints the version.
 
@@ -125,7 +127,7 @@ not legal advice.
 
 An optional editor wrapper lives in
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/). It adds an
-**Asset Ledger** bottom panel with **Add**, **Scan**, and **Report** controls and shows
+**Asset Ledger** bottom panel with **Add**, **Scan**, **Report**, and **HTML Report** controls and shows
 the CLI output and exit code in the panel. The command-line tool above
 remains the canonical interface; the plugin only calls it.
 
@@ -148,7 +150,9 @@ To try it in a Godot 4 project:
    field). The result appears in the panel output.
 6. Click **Scan** to audit the project, or **Report** to generate
    `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` in the project
-   root.
+   root. **HTML Report** generates a single self-contained
+   `ASSET_LEDGER_REPORT.html` in the project root instead, shows its path
+   in the panel, and enables **Open HTML** to open it in your browser.
 
 Python 3.9+ must be installed. This is a prototype: commands run through
 `OS.execute`, so the editor waits until the CLI finishes. Create and edit

@@ -63,8 +63,10 @@ python ../asset_ledger.py report .
 | `init [project]` | 빈 `asset-ledger.json` 생성 (`--force`로 덮어쓰기). |
 | `add <파일\|폴더\|glob>...` | 에셋 기록. 폴더는 안의 에셋 파일을 전부 추가하고, `--as-glob`을 주면 `폴더/**` 한 줄로 기록합니다. 중복은 건너뜁니다. `--from-csv 파일`은 `export-csv`로 뽑은 CSV 행을 가져옵니다(빈 칸은 다른 `add` 옵션으로 채움). `--from-attribution 파일`은 기존 마크다운 크레딧 표(ATTRIBUTION.md 형식)에서 행을 가져옵니다. |
 | `export-csv [project]` | 장부를 스프레드시트 편집용 CSV로 내보내기 (`--out 파일`, 기본 `asset-ledger.csv`, `-`는 표준출력). `add --from-csv`로 다시 가져옵니다. 파일 맨 앞에 UTF-8 BOM이 붙어 있어 엑셀에서 한글 등 비ASCII 문자가 깨지지 않으며, `add --from-csv`는 BOM이 있어도 없어도 읽습니다. |
-| `scan [project]` | 장부와 프로젝트 대조 검사. 문제 있으면 종료코드 1. `--json` 기계용 출력, `--exclude 패턴`(반복 가능) 추가 제외. |
+| `scan [project]` | 장부와 프로젝트 대조 검사. 문제 있으면 종료코드 1. `--json` 기계용 출력, `--exclude 패턴`(반복 가능) 추가 제외. `--format github`은 CI용 GitHub Actions `::error` 주석을 문제마다 한 줄씩 출력합니다. |
 | `report [project]` | `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, `AUDIT.md` 생성 (`--out 폴더`로 위치 지정). 검사에서 문제가 나와도 파일은 생성되며, 문제 있으면 종료코드 1, 통과하면 0. `--format html`을 주면 마크다운 3종 대신 감사 결과·항목 목록·AI 고지 요약을 담은 단일 파일 `ASSET_LEDGER_REPORT.html`(외부 자원 없음)을 생성합니다. |
+| `merge 다른장부` | 다른 장부를 이 프로젝트 장부에 병합합니다. 새 경로는 추가하고 동일 항목은 건너뛰며, 같은 경로의 충돌은 보고하고 기존 항목을 유지합니다(충돌 있으면 종료코드 1). `--dry-run`은 쓰지 않고 보고만, `--json`은 기계용 출력입니다. |
+| `diff 다른장부` | 쓰지 않고 다른 장부와 이 프로젝트 장부를 비교합니다. 상대에만 있는 항목, 이쪽에만 있는 항목, 필드별 변경을 표시합니다. 동일하면 종료코드 0, 다르면 1이며 `--json`은 기계용 출력입니다. |
 
 모든 명령에 `--help`가 있고, `--version`으로 버전을 봅니다.
 
@@ -123,7 +125,7 @@ Steam 규칙은 바뀝니다. 제출 전에 Steamworks 콘텐츠 설문의 현�
 
 선택 사항인 에디터 래퍼가
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/)에 있습니다.
-**Asset Ledger** 하단 패널에 **Add**·**Scan**·**Report** 조작을 추가하고, CLI
+**Asset Ledger** 하단 패널에 **Add**·**Scan**·**Report**·**HTML Report** 조작을 추가하고, CLI
 출력과 종료코드를 패널에 표시합니다. 정본 인터페이스는 위 명령줄
 도구이며, 플러그인은 그것을 호출할 뿐입니다.
 
@@ -146,7 +148,9 @@ Godot 4 프로젝트에서 시험하려면:
    출력에 표시됩니다.
 6. **Scan**을 눌러 프로젝트를 검사하거나, **Report**를 눌러 프로젝트
    루트에 `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, `AUDIT.md`를
-   생성합니다.
+   생성합니다. **HTML Report**는 대신 프로젝트 루트에 단일 파일
+   `ASSET_LEDGER_REPORT.html`을 생성하고 경로를 패널에 표시하며,
+   **Open HTML** 버튼이 활성화돼 브라우저로 열 수 있습니다.
 
 Python 3.9 이상이 설치돼 있어야 합니다. 시제품이라 `OS.execute`로
 명령을 실행하므로 CLI가 끝날 때까지 에디터가 기다립니다. 장부 생성과

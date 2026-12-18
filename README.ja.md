@@ -66,8 +66,10 @@ python ../asset_ledger.py report .
 | `init [project]` | 空の `asset-ledger.json` を作成（`--force` で上書き）。 |
 | `add <ファイル\|フォルダ\|glob>...` | アセットを記録。フォルダを指定すると中のアセットファイルをすべて追加し、`--as-glob` を付けると `フォルダ/**` の1件として記録します。重複はスキップされます。`--from-csv ファイル` は `export-csv` で書き出した CSV の行を取り込みます（空欄は他の `add` オプションで補完）。`--from-attribution ファイル` は、既存の `ATTRIBUTION.md` などの Markdown 表（`File|Source|Author|License` とその一般的な変形）から記録を取り込みます。重複はスキップされ、解釈できない行は行番号で報告されて終了コード 1 になります。 |
 | `export-csv [project]` | 台帳を表計算ソフト編集用の CSV に書き出し（`--out ファイル`、既定 `asset-ledger.csv`、`-` で標準出力）。`add --from-csv` で再取り込みできます。 |
-| `scan [project]` | プロジェクトと台帳を照合して監査。問題があれば終了コード 1。`--json` で機械可読な出力、`--exclude パターン`（繰り返し可）で追加の除外。 |
+| `scan [project]` | プロジェクトと台帳を照合して監査。問題があれば終了コード 1。`--json` で機械可読な出力、`--exclude パターン`（繰り返し可）で追加の除外。`--format github` は CI 向けに GitHub Actions の `::error` 注釈を問題ごとに 1 行出力します。 |
 | `report [project]` | `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し（`--out フォルダ` で出力先を指定）。監査で問題が見つかってもファイルは書き出され、問題があれば終了コード 1、合格すれば 0。`--format html` を指定すると、Markdown 3 ファイルの代わりに、監査結果・項目一覧・AI 開示の要約を含む単一ファイル `ASSET_LEDGER_REPORT.html`（外部リソースなし）を書き出します。 |
+| `merge 他の台帳` | 別の台帳をこのプロジェクトの台帳にマージします。新しいパスは追加され、同一の項目はスキップされ、同じパスの競合は報告されて既存の項目が保持されます（競合があれば終了コード 1）。`--dry-run` は書き込まずに報告のみ、`--json` は機械可読な出力です。 |
+| `diff 他の台帳` | 書き込まずに別の台帳とこのプロジェクトの台帳を比較します。相手にのみある項目、こちらにのみある項目、フィールドごとの変更を表示します。同一なら終了コード 0、異なれば 1、`--json` は機械可読な出力です。 |
 
 すべてのコマンドで `--help` が使え、`--version` でバージョンを表示します。
 
@@ -130,8 +132,7 @@ Steam のルールは変わります。提出前に Steamworks コンテンツ�
 
 任意のエディタラッパーが
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/) にあります。
-**Asset Ledger** という下部パネルが追加され、**Add**、**Scan**、
-**Report** の操作で CLI を実行し、その出力と終了コードをパネルに表示します。
+**Asset Ledger** という下部パネルが追加され、**Add**、**Scan**、**Report**、**HTML Report** の操作で CLI を実行し、その出力と終了コードをパネルに表示します。
 上記のコマンドラインツールが正式なインターフェースであり、
 プラグインはそれを呼び出すだけです。
 
@@ -156,7 +157,10 @@ Godot 4 プロジェクトで試すには:
    License 欄で Enter を押しても可）。結果はパネルの出力に表示されます。
 6. **Scan** でプロジェクトを監査するか、**Report** で
    `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を
-   プロジェクトルートに生成します。
+   プロジェクトルートに生成します。**HTML Report** は代わりに
+   単一の自己完結ファイル `ASSET_LEDGER_REPORT.html` をプロジェクト
+   ルートに生成し、そのパスをパネルに表示して、ブラウザで開く
+   **Open HTML** を有効化します。
 
 Python 3.9+ がインストールされている必要があります。これは試作品です。
 コマンドは `OS.execute` で実行されるため、CLI が終わるまでエディタは

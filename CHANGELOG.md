@@ -5,6 +5,25 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-18
+
+### Added
+
+- `merge OTHER_LEDGER` merges another ledger into the project's: new
+  paths are added, identical entries are skipped, and same-path
+  conflicts are reported with the existing entry kept (exit 1 when any
+  conflict). `--dry-run` reports without writing; `--json` prints the
+  result as JSON.
+- `diff OTHER_LEDGER` compares another ledger against the project's
+  without writing (entries only on either side and field-by-field
+  changes; exit 0 when identical, 1 when different).
+- `scan --format github` prints GitHub Actions `::error` annotations,
+  one per problem, for CI. `--format text` (default) and
+  `--format json` (same as `--json`) are also available.
+- Godot editor plugin: **HTML Report** button generates
+  `ASSET_LEDGER_REPORT.html` in the project root and **Open HTML**
+  opens it in the browser.
+
 ## [0.4.0] - 2026-12-18
 
 ### Added

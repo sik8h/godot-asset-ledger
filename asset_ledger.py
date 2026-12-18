@@ -28,7 +28,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
 
@@ -1029,12 +1029,256 @@ def _print_section(title, items):
         print(f"  - {item}")
 
 
+# (result key, annotation title, message template) per problem kind.
+_GITHUB_SCAN_PROBLEMS = (
+    ("unrecorded_files", "Unrecorded asset file",
+     "{path} is not recorded in the asset ledger"),
+    ("missing_license", "Ledger entry with empty license",
+     "ledger entry {path} has an empty license"),
+    ("missing_ai_info", "AI entry missing tool or model",
+     "AI ledger entry {path} is missing its tool or model"),
+    ("dangling_entries", "Ledger entry pointing at a missing file",
+     "ledger entry {path} points at a missing file"),
+    ("duplicate_entries", "Duplicate ledger entry",
+     "ledger entry {path} is recorded more than once"),
+)
+
+
+def _github_escape_data(value: str) -> str:
+    # Workflow-command data escaping (GitHub Actions docs).
+    return (value.replace("%", "%25")
+                 .replace("\r", "%0D")
+                 .replace("\n", "%0A"))
+
+
+def _github_escape_property(value: str) -> str:
+    # Property values additionally escape ':' and ','.
+    return (_github_escape_data(value)
+            .replace(":", "%3A")
+            .replace(",", "%2C"))
+
+
+def _print_github_scan(result) -> None:
+    """Print problems as GitHub Actions ::error workflow commands.
+
+    One annotation per problem so failures show up inline on the
+    offending file in the pull-request view. Glob entries get no
+    ``file=`` property (they name no single file). A clean scan
+    prints one ::notice line.
+    """
+    for key, title, template in _GITHUB_SCAN_PROBLEMS:
+        for path in result[key]:
+            props = [f"title={_github_escape_property(title)}"]
+            if not is_glob(path):
+                props.insert(0, f"file={_github_escape_property(path)}")
+            message = _github_escape_data(template.format(path=path))
+            print(f"::error {','.join(props)}::{message}")
+    total = problem_count(result)
+    if total == 0:
+        print("::notice title=Asset ledger scan::"
+              "OK, no problems "
+              f"({result['assets_found']} asset file(s), "
+              f"{result['entries']} ledger entr"
+              f"{'y' if result['entries'] == 1 else 'ies'})")
+
+
+# --------------------------------------------------------------------------
+# Merge / diff against another ledger
+# --------------------------------------------------------------------------
+
+_ENTRY_DEFAULTS = {"tool": "", "model": "", "license": "", "credit": "",
+                   "source_url": "", "human_edited": False, "notes": ""}
+
+
+def _normalized_entry(entry: dict) -> dict:
+    """Entry with defaults filled, for equality comparison.
+
+    The path is case-folded so a case-only spelling difference (the
+    same file on Windows) counts as identical, not a conflict. Extra
+    fields beyond ENTRY_FIELDS are kept, so they take part too.
+    """
+    normalized = dict(entry)
+    for field, default in _ENTRY_DEFAULTS.items():
+        normalized.setdefault(field, default)
+    normalized["path"] = entry["path"].casefold()
+    return normalized
+
+
+def _index_entries(entries):
+    """Map case-folded path -> entry; first occurrence wins."""
+    index = {}
+    for entry in entries:
+        index.setdefault(entry["path"].casefold(), entry)
+    return index
+
+
+def _changed_fields(ours: dict, theirs: dict) -> list:
+    """[(field, our value, their value)] for fields that differ."""
+    a, b = _normalized_entry(ours), _normalized_entry(theirs)
+    return [(field, a.get(field), b.get(field))
+            for field in sorted(set(a) | set(b))
+            if a.get(field) != b.get(field)]
+
+
+def _compare_ledgers(ours: dict, theirs: dict) -> dict:
+    """Classify their entries against ours.
+
+    Returns {"added": [entry...],            # only in theirs
+             "removed": [entry...],          # only in ours
+             "changed": [(ours, theirs, [(field, old, new)...])...],
+             "identical": int}
+    Duplicate paths inside one ledger: the first occurrence is the one
+    compared (scan already reports the duplicates themselves).
+    """
+    our_index = _index_entries(ours["entries"])
+    their_index = _index_entries(theirs["entries"])
+    added = [their_index[k] for k in sorted(their_index.keys()
+                                            - our_index.keys())]
+    removed = [our_index[k] for k in sorted(our_index.keys()
+                                            - their_index.keys())]
+    changed, identical = [], 0
+    for key in sorted(our_index.keys() & their_index.keys()):
+        fields = _changed_fields(our_index[key], their_index[key])
+        if fields:
+            changed.append((our_index[key], their_index[key], fields))
+        else:
+            identical += 1
+    return {"added": added, "removed": removed, "changed": changed,
+            "identical": identical}
+
+
+def _load_other_ledger(args):
+    project = resolve_project(args.project)
+    path = ledger_path(project, args.ledger)
+    ours = load_ledger(path)
+    other_path = Path(args.other)
+    if not other_path.is_absolute():
+        other_path = Path.cwd() / other_path
+    if other_path.resolve() == path.resolve():
+        raise LedgerError(
+            f"the other ledger is this project's own ledger: {other_path}")
+    return project, path, ours, load_ledger(other_path)
+
+
+def cmd_merge(args) -> int:
+    """Merge another ledger's entries into this project's ledger.
+
+    New paths are added, identical entries are skipped, and entries
+    whose path already exists with different fields are conflicts:
+    reported, and the existing entry is kept unchanged. Exit code 1
+    when there are conflicts (non-conflicting entries are still merged
+    unless --dry-run), 0 otherwise, 2 on errors.
+    """
+    _project, path, ours, theirs = _load_other_ledger(args)
+    result = _compare_ledgers(ours, theirs)
+    # Duplicate paths inside the other ledger never reach _compare's
+    # added list; count the identical ones as skipped, differing ones
+    # as conflicts against the first occurrence.
+    seen, extra_skipped, extra_conflicts = {}, 0, []
+    for entry in theirs["entries"]:
+        key = entry["path"].casefold()
+        if key not in seen:
+            seen[key] = entry
+        elif _changed_fields(seen[key], entry):
+            extra_conflicts.append(entry)
+        else:
+            extra_skipped += 1
+    conflicts = result["changed"]
+    if args.json:
+        print(json.dumps({
+            "added": [e["path"] for e in result["added"]],
+            "skipped_identical": result["identical"] + extra_skipped,
+            "conflicts": [
+                {"path": our["path"],
+                 "fields": {f: [old, new] for f, old, new in fields}}
+                for our, _their, fields in conflicts
+            ] + [{"path": e["path"], "fields": {},
+                  "note": "duplicate path inside the other ledger"}
+                 for e in extra_conflicts],
+            "dry_run": bool(args.dry_run),
+        }, ensure_ascii=False, indent=2))
+    else:
+        _print_section("entries to add" if args.dry_run
+                       else "entries added",
+                       [e["path"] for e in result["added"]])
+        print(f"identical entries skipped: "
+              f"{result['identical'] + extra_skipped}")
+        print(f"conflicts (existing entry kept): "
+              f"{len(conflicts) + len(extra_conflicts)}")
+        for our, _their, fields in conflicts:
+            print(f"  - {our['path']}")
+            for field, old, new in fields:
+                print(f"      {field}: {old!r} (kept) != {new!r} (other)")
+        for entry in extra_conflicts:
+            print(f"  - {entry['path']} (duplicate path inside the "
+                  f"other ledger with different fields; first "
+                  f"occurrence used)")
+    if result["added"] and not args.dry_run:
+        ours["entries"].extend(result["added"])
+        save_ledger(path, ours)
+    if not args.json:
+        total = len(ours["entries"]) + (
+            len(result["added"]) if args.dry_run else 0)
+        print(("dry run: ledger unchanged, would have "
+               if args.dry_run else "ledger now has ")
+              + _entry_count(total))
+    return 1 if conflicts or extra_conflicts else 0
+
+
+def cmd_diff(args) -> int:
+    """Compare this project's ledger with another ledger file.
+
+    "Added" means only in the other ledger, "removed" only in this
+    one, "changed" in both with different fields. Exit code 0 when
+    the ledgers record the same entries, 1 when they differ, 2 on
+    errors. Nothing is written.
+    """
+    _project, _path, ours, theirs = _load_other_ledger(args)
+    result = _compare_ledgers(ours, theirs)
+    differs = bool(result["added"] or result["removed"]
+                   or result["changed"])
+    if args.json:
+        print(json.dumps({
+            "added": [e["path"] for e in result["added"]],
+            "removed": [e["path"] for e in result["removed"]],
+            "changed": [
+                {"path": our["path"],
+                 "fields": {f: [old, new] for f, old, new in fields}}
+                for our, _their, fields in result["changed"]
+            ],
+            "identical": result["identical"],
+        }, ensure_ascii=False, indent=2))
+    else:
+        _print_section("added (only in the other ledger)",
+                       [e["path"] for e in result["added"]])
+        _print_section("removed (only in this ledger)",
+                       [e["path"] for e in result["removed"]])
+        print(f"changed: {len(result['changed'])}")
+        for our, _their, fields in result["changed"]:
+            print(f"  - {our['path']}")
+            for field, old, new in fields:
+                print(f"      {field}: {old!r} -> {new!r}")
+        print(f"identical: {result['identical']}")
+        print("result: " + ("ledgers differ" if differs
+                            else "ledgers are identical"))
+    return 1 if differs else 0
+
+
 def cmd_scan(args) -> int:
+    fmt = getattr(args, "format", "text")
+    if getattr(args, "json", False):
+        if fmt != "text":
+            raise LedgerError(
+                "--json cannot be combined with --format; "
+                "use --format json instead")
+        fmt = "json"
     project = resolve_project(args.project)
     ledger = load_ledger(ledger_path(project, args.ledger))
     result = audit(project, ledger, args.exclude)
-    if args.json:
+    if fmt == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif fmt == "github":
+        _print_github_scan(result)
     else:
         print(f"project: {project}")
         print(f"asset files found: {result['assets_found']}")
@@ -1570,7 +1814,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help="extra directory name or glob to exclude "
                              "(repeatable; .godot/.git are always excluded)")
     p_scan.add_argument("--json", action="store_true",
-                        help="print the audit result as JSON")
+                        help="print the audit result as JSON "
+                             "(same as --format json)")
+    p_scan.add_argument("--format", choices=("text", "json", "github"),
+                        default="text",
+                        help="text (default): human-readable summary; "
+                             "json: audit result as JSON; github: "
+                             "GitHub Actions ::error annotations, one "
+                             "per problem, for CI")
     p_scan.set_defaults(func=cmd_scan)
 
     p_report = sub.add_parser(
@@ -1591,6 +1842,44 @@ def build_parser() -> argparse.ArgumentParser:
                                "with the audit, entry list, and AI "
                                "disclosure summary")
     p_report.set_defaults(func=cmd_report)
+
+    p_merge = sub.add_parser(
+        "merge", help="merge another ledger file's entries into this "
+                      "project's ledger (identical entries skipped; "
+                      "same path with different fields is a conflict: "
+                      "reported, existing entry kept, exit 1)")
+    p_merge.add_argument("other", metavar="OTHER_LEDGER",
+                         help="ledger JSON file to merge from")
+    p_merge.add_argument("--project", default=".",
+                         help="project directory (default: current "
+                              "directory)")
+    p_merge.add_argument("--ledger", default=None,
+                         help=f"ledger file (default: "
+                              f"<project>/{LEDGER_NAME})")
+    p_merge.add_argument("--dry-run", action="store_true",
+                         help="report what would be added/conflict "
+                              "without writing the ledger")
+    p_merge.add_argument("--json", action="store_true",
+                         help="print the merge result as JSON")
+    p_merge.set_defaults(func=cmd_merge)
+
+    p_diff = sub.add_parser(
+        "diff", help="compare this project's ledger with another "
+                     "ledger file (added = only in the other, removed "
+                     "= only in this one, changed = different fields; "
+                     "exit 0 identical, 1 differ, 2 error; writes "
+                     "nothing)")
+    p_diff.add_argument("other", metavar="OTHER_LEDGER",
+                        help="ledger JSON file to compare against")
+    p_diff.add_argument("--project", default=".",
+                        help="project directory (default: current "
+                             "directory)")
+    p_diff.add_argument("--ledger", default=None,
+                        help=f"ledger file (default: "
+                             f"<project>/{LEDGER_NAME})")
+    p_diff.add_argument("--json", action="store_true",
+                        help="print the diff as JSON")
+    p_diff.set_defaults(func=cmd_diff)
 
     return parser
 

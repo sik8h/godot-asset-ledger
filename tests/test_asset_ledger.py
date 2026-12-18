@@ -1042,6 +1042,246 @@ class TestHtmlReport(LedgerTestCase):
         self.assertEqual(ctx.exception.code, 2)
 
 
+class TestScanGithubFormat(LedgerTestCase):
+    def run_scan(self, *extra):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = al.main(["scan", str(self.project), *extra])
+        return code, out.getvalue()
+
+    def test_github_format_error_annotations(self):
+        self.init()
+        self.write_asset("assets/recorded.png")
+        self.write_asset("assets/unrecorded.ogg")
+        al.main(["add", "assets/recorded.png", "--project",
+                 str(self.project), "--origin", "ai-generated"])
+        data = self.ledger()
+        data["entries"].append(al.new_entry(
+            "assets/gone.glb", origin="third-party", license_="CC0"))
+        data["entries"].append(al.new_entry(
+            "assets/gone.glb", origin="third-party", license_="CC0"))
+        al.save_ledger(self.project / al.LEDGER_NAME, data)
+
+        code, out = self.run_scan("--format", "github")
+        self.assertEqual(code, 1)
+        lines = out.strip().splitlines()
+        self.assertTrue(all(line.startswith("::error ")
+                            for line in lines))
+        self.assertIn(
+            "::error file=assets/unrecorded.ogg,"
+            "title=Unrecorded asset file::"
+            "assets/unrecorded.ogg is not recorded in the asset ledger",
+            lines)
+        self.assertIn(
+            "::error file=assets/recorded.png,"
+            "title=Ledger entry with empty license::"
+            "ledger entry assets/recorded.png has an empty license",
+            lines)
+        self.assertIn(
+            "::error file=assets/recorded.png,"
+            "title=AI entry missing tool or model::"
+            "AI ledger entry assets/recorded.png is missing its "
+            "tool or model",
+            lines)
+        self.assertIn(
+            "::error file=assets/gone.glb,"
+            "title=Ledger entry pointing at a missing file::"
+            "ledger entry assets/gone.glb points at a missing file",
+            lines)
+        self.assertIn(
+            "::error file=assets/gone.glb,"
+            "title=Duplicate ledger entry::"
+            "ledger entry assets/gone.glb is recorded more than once",
+            lines)
+
+    def test_github_format_clean_scan_notice(self):
+        self.init()
+        self.write_asset("assets/hero.png")
+        al.main(["add", "assets/hero.png", "--project", str(self.project),
+                 "--license", "Own work"])
+        code, out = self.run_scan("--format", "github")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            out.strip(),
+            "::notice title=Asset ledger scan::OK, no problems "
+            "(1 asset file(s), 1 ledger entry)")
+
+    def test_github_format_escapes_special_chars(self):
+        self.init()
+        # Comma/colon/percent in a file name must not break the
+        # workflow-command property parsing.
+        self.write_asset("assets/a,b:c%d.png")
+        code, out = self.run_scan("--format", "github")
+        self.assertEqual(code, 1)
+        self.assertIn("file=assets/a%2Cb%3Ac%25d.png", out)
+        self.assertIn("assets/a,b:c%25d.png is not recorded", out)
+
+    def test_github_format_glob_entry_has_no_file_property(self):
+        self.init()
+        al.main(["add", "assets/textures/**", "--project",
+                 str(self.project), "--origin", "third-party"])
+        code, out = self.run_scan("--format", "github")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "::error title=Ledger entry with empty license::"
+            "ledger entry assets/textures/** has an empty license",
+            out)
+        self.assertNotIn("file=assets/textures/**", out)
+
+    def test_json_flag_and_format_json_still_work(self):
+        self.init()
+        self.write_asset("assets/unrecorded.ogg")
+        for extra in (["--json"], ["--format", "json"]):
+            code, out = self.run_scan(*extra)
+            self.assertEqual(code, 1)
+            result = json.loads(out)
+            self.assertEqual(result["unrecorded_files"],
+                             ["assets/unrecorded.ogg"])
+
+    def test_json_flag_conflicts_with_format_github(self):
+        self.init()
+        code, _ = self.run_scan("--json", "--format", "github")
+        self.assertEqual(code, 2)
+
+    def test_invalid_scan_format_rejected(self):
+        self.init()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                al.main(["scan", str(self.project),
+                         "--format", "sarif"])
+        self.assertEqual(ctx.exception.code, 2)
+
+
+class TestMergeDiff(LedgerTestCase):
+    def entry(self, path, **kw):
+        base = {"path": path, "kind": "texture", "origin": "self-made",
+                "tool": "", "model": "", "license": "CC0-1.0",
+                "credit": "", "source_url": "", "human_edited": False,
+                "notes": ""}
+        base.update(kw)
+        return base
+
+    def write_ledger(self, name, entries):
+        path = self.project / name
+        path.write_text(json.dumps(
+            {"schema_version": al.SCHEMA_VERSION, "project": "x",
+             "entries": entries}), encoding="utf-8")
+        return path
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.write_ledger(al.LEDGER_NAME, [
+            self.entry("assets/hero.png"),
+            self.entry("assets/old.png"),
+        ])
+
+    def run_cmd(self, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = al.main(argv)
+        return code, out.getvalue()
+
+    def test_merge_adds_skips_and_keeps_conflicts(self):
+        other = self.write_ledger("other.json", [
+            self.entry("assets/hero.png"),                      # identical
+            self.entry("assets/old.png", license="MIT"),        # conflict
+            self.entry("assets/new.png", origin="third-party"),  # added
+        ])
+        code, out = self.run_cmd(
+            ["merge", str(other), "--project", str(self.project)])
+        self.assertEqual(code, 1)
+        self.assertIn("assets/new.png", out)
+        self.assertIn("license: 'CC0-1.0' (kept) != 'MIT' (other)", out)
+        entries = {e["path"]: e for e in self.ledger()["entries"]}
+        self.assertEqual(sorted(entries), ["assets/hero.png",
+                                           "assets/new.png",
+                                           "assets/old.png"])
+        self.assertEqual(entries["assets/old.png"]["license"], "CC0-1.0")
+
+    def test_merge_dry_run_writes_nothing(self):
+        other = self.write_ledger("other.json",
+                                  [self.entry("assets/new.png")])
+        before = (self.project / al.LEDGER_NAME).read_text(
+            encoding="utf-8")
+        code, out = self.run_cmd(
+            ["merge", str(other), "--project", str(self.project),
+             "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertIn("dry run", out)
+        self.assertEqual((self.project / al.LEDGER_NAME).read_text(
+            encoding="utf-8"), before)
+
+    def test_merge_case_only_difference_is_identical(self):
+        other = self.write_ledger("other.json",
+                                  [self.entry("ASSETS/Hero.PNG")])
+        code, _out = self.run_cmd(
+            ["merge", str(other), "--project", str(self.project)])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.ledger()["entries"]), 2)
+
+    def test_merge_duplicate_inside_other_ledger(self):
+        other = self.write_ledger("other.json", [
+            self.entry("assets/new.png"),
+            self.entry("assets/new.png", license="MIT"),
+        ])
+        code, out = self.run_cmd(
+            ["merge", str(other), "--project", str(self.project)])
+        self.assertEqual(code, 1)
+        self.assertIn("duplicate path inside the other ledger", out)
+        entries = [e for e in self.ledger()["entries"]
+                   if e["path"] == "assets/new.png"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["license"], "CC0-1.0")
+
+    def test_merge_json_and_self_merge_rejected(self):
+        other = self.write_ledger("other.json",
+                                  [self.entry("assets/new.png")])
+        code, out = self.run_cmd(
+            ["merge", str(other), "--project", str(self.project),
+             "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["added"], ["assets/new.png"])
+        code, _out = self.run_cmd(
+            ["merge", str(self.project / al.LEDGER_NAME),
+             "--project", str(self.project)])
+        self.assertEqual(code, 2)
+
+    def test_diff_reports_added_removed_changed(self):
+        other = self.write_ledger("other.json", [
+            self.entry("assets/hero.png", notes="repainted"),
+            self.entry("assets/new.png"),
+        ])
+        code, out = self.run_cmd(
+            ["diff", str(other), "--project", str(self.project)])
+        self.assertEqual(code, 1)
+        self.assertIn("added (only in the other ledger): 1", out)
+        self.assertIn("removed (only in this ledger): 1", out)
+        self.assertIn("notes: '' -> 'repainted'", out)
+        code, out = self.run_cmd(
+            ["diff", str(other), "--project", str(self.project),
+             "--json"])
+        data = json.loads(out)
+        self.assertEqual(data["added"], ["assets/new.png"])
+        self.assertEqual(data["removed"], ["assets/old.png"])
+        self.assertEqual(data["changed"][0]["fields"],
+                         {"notes": ["", "repainted"]})
+
+    def test_diff_identical_exit_0_and_missing_file_exit_2(self):
+        other = self.write_ledger("other.json", [
+            self.entry("assets/old.png"),
+            self.entry("assets/hero.png"),
+        ])
+        code, out = self.run_cmd(
+            ["diff", str(other), "--project", str(self.project)])
+        self.assertEqual(code, 0)
+        self.assertIn("ledgers are identical", out)
+        code, _out = self.run_cmd(
+            ["diff", str(self.project / "nope.json"),
+             "--project", str(self.project)])
+        self.assertEqual(code, 2)
+
+
 class TestEntryCountWording(unittest.TestCase):
     def test_singular_and_plural(self):
         self.assertEqual(al._entry_count(0), "0 entries")

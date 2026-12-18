@@ -15,6 +15,9 @@ var _python_edit: LineEdit
 var _script_edit: LineEdit
 var _scan_button: Button
 var _report_button: Button
+var _html_report_button: Button
+var _open_html_button: Button
+var _last_html_report_path := ""
 var _path_edit: LineEdit
 var _origin_option: OptionButton
 var _license_edit: LineEdit
@@ -103,6 +106,17 @@ func _enter_tree() -> void:
 	_report_button.tooltip_text = "Generate STEAM_AI_DISCLOSURE.md, CREDITS.md, and AUDIT.md in the project root."
 	actions_row.add_child(_report_button)
 
+	_html_report_button = Button.new()
+	_html_report_button.text = "HTML Report"
+	_html_report_button.tooltip_text = "Generate ASSET_LEDGER_REPORT.html in the project root."
+	actions_row.add_child(_html_report_button)
+
+	_open_html_button = Button.new()
+	_open_html_button.text = "Open HTML"
+	_open_html_button.tooltip_text = "Open the last generated ASSET_LEDGER_REPORT.html in your browser."
+	_open_html_button.disabled = true
+	actions_row.add_child(_open_html_button)
+
 	_status_label = Label.new()
 	_status_label.text = "Ready. The CLI remains the canonical interface; this panel is a prototype wrapper."
 	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -119,6 +133,8 @@ func _enter_tree() -> void:
 	_load_settings()
 	_scan_button.pressed.connect(_on_scan_pressed)
 	_report_button.pressed.connect(_on_report_pressed)
+	_html_report_button.pressed.connect(_on_html_report_pressed)
+	_open_html_button.pressed.connect(_on_open_html_pressed)
 	_add_button.pressed.connect(_on_add_pressed)
 	_path_edit.text_submitted.connect(_on_add_submitted)
 	_license_edit.text_submitted.connect(_on_add_submitted)
@@ -144,6 +160,34 @@ func _on_scan_pressed() -> void:
 
 func _on_report_pressed() -> void:
 	_run_command("report")
+
+
+func _on_html_report_pressed() -> void:
+	var project_path := ProjectSettings.globalize_path("res://")
+	_last_html_report_path = project_path.path_join("ASSET_LEDGER_REPORT.html")
+	var exit_code := _run_command("report", PackedStringArray([
+		project_path, "--format", "html",
+	]))
+	if FileAccess.file_exists(_last_html_report_path):
+		_open_html_button.disabled = false
+		_status_label.text = "HTML report written to %s (exit code %d)." % [_last_html_report_path, exit_code]
+		_append_output("HTML report: %s\n" % _last_html_report_path)
+	else:
+		_open_html_button.disabled = true
+		_append_output("ERROR: HTML report was not created at %s\n" % _last_html_report_path)
+
+
+func _on_open_html_pressed() -> void:
+	if _last_html_report_path.is_empty() or not FileAccess.file_exists(_last_html_report_path):
+		_status_label.text = "Generate the HTML report first."
+		_open_html_button.disabled = true
+		return
+	var error := OS.shell_open(_last_html_report_path)
+	if error != OK:
+		_status_label.text = "Could not open the HTML report (error %d)." % error
+		_append_output("ERROR: OS.shell_open failed with error %d for %s\n" % [error, _last_html_report_path])
+	else:
+		_status_label.text = "Opened %s" % _last_html_report_path
 
 
 func _on_add_submitted(_new_text: String) -> void:
@@ -174,7 +218,7 @@ func _on_setting_submitted(_new_text: String) -> void:
 	_save_settings()
 
 
-func _run_command(command: String, extra_arguments := PackedStringArray()) -> void:
+func _run_command(command: String, extra_arguments := PackedStringArray()) -> int:
 	_save_settings()
 
 	var script_path := _resolve_script_path()
@@ -186,7 +230,7 @@ func _run_command(command: String, extra_arguments := PackedStringArray()) -> vo
 			+ "res://addons/godot_asset_ledger/asset_ledger.py, "
 			+ "or set the Script field to its res:// or absolute path.\n"
 		)
-		return
+		return -1
 
 	var python_path := _python_edit.text.strip_edges()
 	if python_path.is_empty():
@@ -211,6 +255,7 @@ func _run_command(command: String, extra_arguments := PackedStringArray()) -> vo
 	_set_buttons_disabled(false)
 	_status_label.text = "%s finished with exit code %d." % [command.capitalize(), exit_code]
 	_append_output("[exit code %d]\n" % exit_code)
+	return exit_code
 
 
 func _resolve_script_path() -> String:
@@ -269,6 +314,7 @@ func _save_settings() -> void:
 func _set_buttons_disabled(disabled: bool) -> void:
 	_scan_button.disabled = disabled
 	_report_button.disabled = disabled
+	_html_report_button.disabled = disabled
 	_add_button.disabled = disabled
 
 
