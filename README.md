@@ -1,5 +1,7 @@
 # godot-asset-ledger
 
+[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh.md) · [Español](README.es.md)
+
 Track where every asset in your Godot game came from — and turn that record
 into a Steam AI-disclosure draft, a credits list, and an audit report.
 
@@ -60,7 +62,8 @@ python ../asset_ledger.py report .
 | Command | What it does |
 |---|---|
 | `init [project]` | Create an empty `asset-ledger.json` (`--force` to overwrite). |
-| `add <file\|folder\|glob>...` | Record assets. A folder adds every asset file under it; `--as-glob` records the folder as one `folder/**` entry. Duplicates are skipped. |
+| `add <file\|folder\|glob>...` | Record assets. A folder adds every asset file under it; `--as-glob` records the folder as one `folder/**` entry. Duplicates are skipped. `--from-csv FILE` imports rows from a CSV written by `export-csv` (blank cells fall back to the other `add` options). |
+| `export-csv [project]` | Export the ledger to CSV for spreadsheet editing (`--out FILE`, default `asset-ledger.csv`; `-` for stdout). Re-import with `add --from-csv`. The file starts with a UTF-8 BOM so Excel opens non-ASCII text correctly; `add --from-csv` accepts it with or without the BOM. |
 | `scan [project]` | Audit the project against the ledger. Exit 1 if problems are found. `--json` for machine-readable output, `--exclude PATTERN` (repeatable) for extra exclusions. |
 | `report [project]` | Write `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` (`--out DIR` to choose where). Files are written even when the audit fails; exit 1 if problems are found, 0 if the audit passes. |
 
@@ -68,7 +71,7 @@ python ../asset_ledger.py report .
 
 Asset files are detected by extension: `png jpg jpeg webp svg tga bmp hdr
 exr` (texture), `glb gltf obj fbx stl dae` (model), `wav ogg mp3 flac opus`
-(audio), `ttf otf` (font). `.godot/` and `.git/` are always excluded from
+(audio), `ttf otf` (font), `po translation` (localization). `txt`/`md` are not scanned (notes would flood every scan) but are detected as `text` when added explicitly; record shipped `csv`/`json` narrative or localization data explicitly with `--kind text` or `--kind localization`. `.godot/` and `.git/` are always excluded from
 scans. An `--exclude` pattern without a slash (e.g. `--exclude vendor`)
 matches that name at any depth, so it also excludes `a/vendor/`.
 
@@ -99,7 +102,7 @@ matches that name at any depth, so it also excludes `a/vendor/`.
 
 - `path` — a project-relative file path or a glob (`*`, `?`, `[...]`,
   `**` for any depth).
-- `kind` — `texture`, `model`, `audio`, `font`, `other`, or `mixed`
+- `kind` — `texture`, `model`, `audio`, `font`, `text`, `localization`, `other`, or `mixed`
   (auto-detected from the extension when adding).
 - `origin` — `ai-generated`, `ai-assisted`, `self-made`, or `third-party`.
 - `tool` / `model` — required by `scan` for AI origins.
@@ -117,6 +120,53 @@ content with AI while it runs, and to describe the guardrails if it does.
 Steam's rules change. Always check the current Steamworks Content Survey
 documentation before submitting, and edit the draft yourself. This tool is
 not legal advice.
+
+## FAQ
+
+**Is this legal advice?**
+No. The tool turns your own records into draft documents. It does not
+interpret Steam's rules or any license for you, and it cannot tell you
+whether a particular asset may be shipped. For borderline cases, check the
+current Steamworks documentation and, if needed, a lawyer.
+
+**Does it submit anything to Steamworks automatically?**
+No. It never connects to Steamworks, holds no credentials, and submits
+nothing. `report` only writes local Markdown files; you read the draft,
+edit it, and paste it into the Content Survey yourself.
+
+**Does it verify that a recorded license is genuine?**
+No. `scan` checks that the license field is filled in, not that the claim
+is true. Keeping the evidence behind each record (receipts, license texts,
+tool terms) is still your job.
+
+**Is it a Godot editor plugin?**
+No. It is a standalone command-line tool that reads your project folder
+from outside the editor. There is no editor dock or plugin to enable, and
+nothing from this tool ships inside your game.
+
+**How do I adopt it in an existing project?**
+Run `init`, then run `scan`: every asset file without a record is listed,
+which gives you the full backlog in one pass. Record assets folder by
+folder with `add` (use `--as-glob` for large uniform folders), re-run
+`scan` until it passes, and commit `asset-ledger.json` with the project.
+From then on, add a record whenever a new asset enters the project, and
+run `scan` in CI so unrecorded assets fail the build.
+
+## Limitations
+
+- Detection is by file extension and path only. The tool never reads asset
+  content, so it cannot tell whether a file was actually made by AI, and
+  assets with unusual extensions are missed unless recorded by hand.
+- The ledger is only as complete as your records. A passing `scan` means
+  every detected file has a filled-in record — not that the records are
+  correct, and not that your disclosure is complete.
+- The disclosure draft follows the pre-generated / live-generated split as
+  understood when the template was written. Steam's wording changes over
+  time and some cases are not clearly settled in public documentation, so
+  treat the draft as a starting point and verify it against the current
+  Steamworks Content Survey before submitting.
+- Store-page and marketing assets that live outside the project folder are
+  only covered if you record them in the ledger yourself.
 
 ## Development
 

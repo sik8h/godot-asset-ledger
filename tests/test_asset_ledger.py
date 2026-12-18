@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -193,10 +194,12 @@ class TestReport(LedgerTestCase):
         al.main(["report", str(self.project)])
         text = (self.project / "STEAM_AI_DISCLOSURE.md").read_text(
             encoding="utf-8")
-        self.assertIn("texture assets (1 recorded item(s)), "
-                      "generated with GenTool", text)
-        self.assertIn("model assets (1 recorded item(s)), "
-                      "generated with GenTool", text)
+        self.assertIn("texture assets (1 recorded item(s): "
+                      "1 AI-generated), created with the help of "
+                      "GenTool", text)
+        self.assertIn("model assets (1 recorded item(s): "
+                      "1 AI-generated), created with the help of "
+                      "GenTool", text)
         self.assertIn("edited by a human", text)
         self.assertIn("Live-generated", text)
         self.assertIn("- [ ]", text)
@@ -359,6 +362,230 @@ class TestReportFixes(LedgerTestCase):
         self.assertIn("CC-BY \\| NC", text)
 
 
+class TestCsv(LedgerTestCase):
+    HEADER = ",".join(al.CSV_FIELDS)
+
+    def write_csv(self, text, name="import.csv"):
+        path = self.project / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def run_quiet(self, argv):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = al.main(argv)
+        return code, err.getvalue()
+
+    def seed(self):
+        self.init()
+        self.write_asset("assets/hero.png")
+        self.write_asset("assets/theme.ogg")
+        al.main(["add", "assets/hero.png", "--project", str(self.project),
+                 "--origin", "ai-generated", "--tool", "GenTool",
+                 "--model", "v1", "--license", "Commercial, full",
+                 "--human-edited", "--notes", '=SUM(A1) "quoted"\nline2'])
+        al.main(["add", "assets/theme.ogg", "--project", str(self.project),
+                 "--origin", "third-party", "--license", "CC-BY 4.0",
+                 "--credit", "Music by Example"])
+
+    def test_export_csv_writes_bom_header_and_rows(self):
+        self.seed()
+        self.assertEqual(al.main(["export-csv", str(self.project)]), 0)
+        raw = (self.project / "asset-ledger.csv").read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))  # Excel BOM
+        text = raw.decode("utf-8-sig")
+        self.assertTrue(text.startswith(self.HEADER))
+        self.assertIn("assets/hero.png,texture,ai-generated,GenTool,v1",
+                      text)
+        self.assertIn(",true,", text)
+        self.assertIn(",false,", text)
+        # Formula-looking notes are neutralized for spreadsheets.
+        self.assertIn("'=SUM(A1)", text)
+
+    def test_csv_roundtrip_into_fresh_ledger(self):
+        self.seed()
+        original = self.ledger()["entries"]
+        al.main(["export-csv", str(self.project)])
+        csv_path = self.project / "asset-ledger.csv"
+        # Fresh ledger, then import the exported file.
+        al.main(["init", str(self.project), "--force"])
+        code = al.main(["add", "--from-csv", str(csv_path),
+                        "--project", str(self.project)])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.ledger()["entries"], original)
+
+    def test_import_skips_duplicates_existing_and_within_file(self):
+        self.seed()
+        csv_path = self.write_csv(
+            self.HEADER + "\n"
+            "assets/hero.png,texture,self-made,,,Own work,,,false,\n"
+            "assets/new.glb,model,ai-generated,GenTool,v2,Commercial,,,"
+            "yes,\n"
+            "assets/new.glb,model,ai-generated,GenTool,v2,Commercial,,,"
+            "yes,\n")
+        code = al.main(["add", "--from-csv", str(csv_path),
+                        "--project", str(self.project)])
+        self.assertEqual(code, 0)
+        paths = [e["path"] for e in self.ledger()["entries"]]
+        self.assertEqual(paths, ["assets/hero.png", "assets/new.glb",
+                                 "assets/theme.ogg"])
+        new = self.ledger()["entries"][1]
+        self.assertTrue(new["human_edited"])
+
+    def test_import_blank_cells_fall_back_to_add_options(self):
+        self.init()
+        csv_path = self.write_csv(
+            "path,origin\nassets/a.png,\nassets/b.ogg,third-party\n")
+        code = al.main(["add", "--from-csv", str(csv_path),
+                        "--project", str(self.project),
+                        "--origin", "ai-assisted", "--tool", "GenTool",
+                        "--model", "v9", "--license", "Commercial"])
+        self.assertEqual(code, 0)
+        entries = {e["path"]: e for e in self.ledger()["entries"]}
+        self.assertEqual(entries["assets/a.png"]["origin"], "ai-assisted")
+        self.assertEqual(entries["assets/a.png"]["kind"], "texture")
+        self.assertEqual(entries["assets/b.ogg"]["origin"], "third-party")
+        self.assertEqual(entries["assets/b.ogg"]["license"], "Commercial")
+
+    def test_import_invalid_origin_reports_row_and_writes_nothing(self):
+        self.init()
+        csv_path = self.write_csv(
+            self.HEADER + "\n"
+            "assets/ok.png,texture,self-made,,,Own work,,,false,\n"
+            "assets/bad.png,texture,ai,,,Own work,,,false,\n")
+        code, err = self.run_quiet(
+            ["add", "--from-csv", str(csv_path),
+             "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("CSV row 3", err)
+        self.assertIn("invalid origin", err)
+        self.assertEqual(self.ledger()["entries"], [])
+
+    def test_import_invalid_kind_and_bool_report_row(self):
+        self.init()
+        for row, needle in (
+                ("assets/a.png,sprite,self-made,,,Own,,,false,",
+                 "invalid kind"),
+                ("assets/a.png,texture,self-made,,,Own,,,maybe,",
+                 "invalid human_edited")):
+            csv_path = self.write_csv(self.HEADER + "\n" + row + "\n")
+            code, err = self.run_quiet(
+                ["add", "--from-csv", str(csv_path),
+                 "--project", str(self.project)])
+            self.assertEqual(code, 2, row)
+            self.assertIn("CSV row 2", err)
+            self.assertIn(needle, err)
+        self.assertEqual(self.ledger()["entries"], [])
+
+    def test_import_rejects_bad_header_and_empty_path(self):
+        self.init()
+        for text, needle in (
+                ("origin,kind\nself-made,texture\n", "no 'path' column"),
+                ("path,bogus\nassets/a.png,x\n", "unknown column"),
+                ("", "empty"),
+                (self.HEADER + "\n,texture,self-made,,,Own,,,false,\n",
+                 "'path' is empty")):
+            csv_path = self.write_csv(text)
+            code, err = self.run_quiet(
+                ["add", "--from-csv", str(csv_path),
+                 "--project", str(self.project)])
+            self.assertEqual(code, 2, text)
+            self.assertIn(needle, err)
+        self.assertEqual(self.ledger()["entries"], [])
+
+    def test_import_missing_file_and_argument_conflicts(self):
+        self.init()
+        code, err = self.run_quiet(
+            ["add", "--from-csv", str(self.project / "nope.csv"),
+             "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read CSV", err)
+        code, err = self.run_quiet(
+            ["add", "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("not both", err)
+        csv_path = self.write_csv("path\nassets/a.png\n")
+        code, err = self.run_quiet(
+            ["add", "assets/a.png", "--from-csv", str(csv_path),
+             "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("not both", err)
+
+
+class TestTextLocalizationKinds(LedgerTestCase):
+    def test_detect_kind_text_and_localization(self):
+        self.assertEqual(al.detect_kind("loc/ko.po"), "localization")
+        self.assertEqual(al.detect_kind("loc/ko.translation"),
+                         "localization")
+        self.assertEqual(al.detect_kind("story/intro.txt"), "text")
+        self.assertEqual(al.detect_kind("story/intro.md"), "text")
+        # Ambiguous data formats are not auto-classified.
+        self.assertEqual(al.detect_kind("data/table.csv"), "other")
+        self.assertEqual(al.detect_kind("data/table.json"), "other")
+
+    def test_scan_extensions_conservative(self):
+        # .po/.translation are scanned assets; .txt/.md/.csv/.json are
+        # not, so notes and data files do not flood the audit.
+        self.init()
+        for rel in ("loc/ko.po", "loc/en.translation", "notes.txt",
+                    "README.md", "data/table.csv", "data/table.json"):
+            self.write_asset(rel)
+        assets, _ = al.walk_project(self.project)
+        self.assertEqual(assets, ["loc/en.translation", "loc/ko.po"])
+        self.assertEqual(al.main(["scan", str(self.project)]), 1)
+
+    def test_add_text_and_localization_kinds(self):
+        self.init()
+        self.write_asset("story/intro.txt")
+        self.write_asset("loc/ko.po")
+        self.assertEqual(al.main(
+            ["add", "story/intro.txt", "--project", str(self.project),
+             "--origin", "ai-assisted", "--tool", "GenTool",
+             "--model", "v1", "--license", "Commercial"]), 0)
+        self.assertEqual(al.main(
+            ["add", "loc/ko.po", "--project", str(self.project),
+             "--kind", "localization", "--origin", "ai-assisted",
+             "--tool", "GenTool", "--model", "v1",
+             "--license", "Commercial"]), 0)
+        kinds = {e["path"]: e["kind"]
+                 for e in self.ledger()["entries"]}
+        self.assertEqual(kinds, {"story/intro.txt": "text",
+                                 "loc/ko.po": "localization"})
+        self.assertEqual(al.main(["scan", str(self.project)]), 0)
+
+
+class TestDisclosureWording(LedgerTestCase):
+    def ledger_with(self, entries):
+        return {"schema_version": al.SCHEMA_VERSION,
+                "project": "test", "entries": entries}
+
+    def test_wording_date_source_and_optional_promise(self):
+        from datetime import date
+        entry = al.new_entry("assets/hero.png", origin="ai-assisted",
+                             tool="GenTool", model="v1",
+                             license_="Commercial")
+        text = al.render_steam_disclosure(
+            self.ledger_with([entry]), generated_on=date(2026, 12, 18))
+        self.assertIn("Generated: 2026-12-18", text)
+        self.assertIn(al.STEAM_CONTENT_SURVEY_URL, text)
+        self.assertIn("content created with the help of AI tools",
+                      text)
+        self.assertIn("1 AI-assisted", text)
+        self.assertNotIn("contains AI-generated content", text)
+        # Optional no-illegal/infringing promise, marked deletable.
+        self.assertIn("no illegal or infringing content", text)
+        self.assertIn("optional", text)
+        # Store/marketing confirmation section.
+        self.assertIn("Store page and marketing materials", text)
+        self.assertIn("capsule", text)
+
+    def test_no_ai_wording_and_store_section_still_present(self):
+        text = al.render_steam_disclosure(self.ledger_with([]))
+        self.assertIn("no content created with the help of AI tools",
+                      text)
+        self.assertIn("Store page and marketing materials", text)
+        self.assertIn("Generated:", text)
+
+
 class TestGlobMatching(unittest.TestCase):
     def test_patterns(self):
         cases = [
@@ -377,6 +604,110 @@ class TestGlobMatching(unittest.TestCase):
             self.assertEqual(al.entry_matches(pattern, path), expected,
                              f"{pattern} vs {path}")
 
+
+
+class TestSecurityFixes(LedgerTestCase):
+    def write_ledger(self, entries):
+        (self.project / al.LEDGER_NAME).write_text(json.dumps({
+            "schema_version": al.SCHEMA_VERSION,
+            "project": "test",
+            "entries": entries,
+        }), encoding="utf-8")
+
+    def entry(self, path, **overrides):
+        base = {"path": path, "kind": "texture", "origin": "self-made",
+                "tool": "", "model": "", "license": "own",
+                "credit": "", "source_url": "", "human_edited": False,
+                "notes": ""}
+        base.update(overrides)
+        return base
+
+    def test_report_refuses_symlink_output(self):
+        self.write_asset("assets/hero.png")
+        self.init()
+        al.main(["add", "assets/hero.png", "--project", str(self.project),
+                 "--license", "own"])
+        victim = self.project / "victim.txt"
+        victim.write_text("SECRET", encoding="utf-8")
+        os.symlink(victim, self.project / "CREDITS.md")
+        code = al.main(["report", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertEqual(victim.read_text(encoding="utf-8"), "SECRET")
+        # Nothing else was written either (pre-check before any write).
+        self.assertFalse((self.project / "AUDIT.md").exists())
+
+    def test_export_csv_and_ledger_save_refuse_symlink(self):
+        self.write_asset("assets/hero.png")
+        ledger_path = self.init()
+        victim = self.project / "victim.txt"
+        victim.write_text("SECRET", encoding="utf-8")
+        os.symlink(victim, self.project / "asset-ledger.csv")
+        code = al.main(["export-csv", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertEqual(victim.read_text(encoding="utf-8"), "SECRET")
+        # Ledger itself replaced by a symlink to a valid ledger:
+        # loading works, but saving through the link must be refused.
+        valid = json.dumps({"schema_version": al.SCHEMA_VERSION,
+                            "project": "test", "entries": []})
+        victim.write_text(valid, encoding="utf-8")
+        ledger_path.unlink()
+        os.symlink(victim, ledger_path)
+        code = al.main(["add", "assets/hero.png",
+                        "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertEqual(victim.read_text(encoding="utf-8"), valid)
+
+    def test_glob_starstar_cap_and_cache(self):
+        self.assertIs(al.glob_to_regex("assets/**"),
+                      al.glob_to_regex("assets/**"))
+        with self.assertRaises(al.LedgerError):
+            al.glob_to_regex("**/**/**/**/x.png")
+        self.init()
+        code = al.main(["add", "**/**/**/**/x.png",
+                        "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        code = al.main(["scan", str(self.project),
+                        "--exclude", "**/**/**/**"])
+        self.assertEqual(code, 2)
+
+    def test_entry_path_escape_rejected_everywhere(self):
+        for bad in ("../outside.png", "assets/../../x.png",
+                    "/etc/hostname", "C:/windows/x.png",
+                    "..\\outside.png"):
+            self.write_ledger([self.entry(bad)])
+            self.assertEqual(al.main(["scan", str(self.project)]), 2, bad)
+            self.assertEqual(al.main(["report", str(self.project)]), 2, bad)
+        self.write_ledger([])
+        code = al.main(["add", "../../etc/**",
+                        "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        csv_path = self.project / "import.csv"
+        csv_path.write_text(
+            "path,kind,origin,license\n../x.png,texture,self-made,own\n",
+            encoding="utf-8")
+        code = al.main(["add", "--from-csv", str(csv_path),
+                        "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertEqual(self.ledger()["entries"], [])
+
+    def test_entry_path_backslashes_normalized(self):
+        self.write_asset("assets/hero.png")
+        self.write_ledger([self.entry("assets\\hero.png")])
+        self.assertEqual(al.main(["scan", str(self.project)]), 0)
+
+    def test_csv_formula_escape_leading_whitespace(self):
+        for raw in (" =2+5", "\t=2+5", "  +cmd", "\t@sum", " -1+1"):
+            cell = al._csv_cell(raw)
+            self.assertTrue(cell.startswith("'"), raw)
+            self.assertEqual(al._uncsv_cell(cell), raw)
+        self.assertEqual(al._csv_cell(" plain text"), " plain text")
+
+
+class TestEntryCountWording(unittest.TestCase):
+    def test_singular_and_plural(self):
+        self.assertEqual(al._entry_count(0), "0 entries")
+        self.assertEqual(al._entry_count(1), "1 entry")
+        self.assertEqual(al._entry_count(2), "2 entries")
 
 if __name__ == "__main__":
     unittest.main()

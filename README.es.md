@@ -1,0 +1,203 @@
+# godot-asset-ledger
+
+[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh.md) · [Español](README.es.md)
+
+Registra de dónde vino cada recurso de tu juego en Godot y convierte
+ese registro en un borrador de divulgación de IA para Steam, una lista
+de créditos y un informe de auditoría.
+
+Steam pide a cada juego que se publica que declare qué contenido
+generado por IA incluye. Responder de memoria en el momento de enviar
+es como las divulgaciones salen mal. Esta herramienta mantiene un
+registro JSON simple (`asset-ledger.json`) dentro de tu proyecto: para
+cada recurso (o grupo de recursos con un glob) anotas qué es, si lo
+hizo una IA, con qué herramienta y modelo, su licencia y su línea de
+crédito. Al publicar, el registro genera los documentos que exige la
+semana de envío.
+
+- **Un solo archivo, solo la biblioteca estándar de Python.** Sin
+  dependencias, sin cuenta, sin nube, sin telemetría.
+- **Nunca toca Steamworks.** No guarda credenciales ni envía nada.
+  Lees el borrador, lo editas y lo pegas tú mismo.
+- **Solo informa de tus registros, nada más.** No verifica que una
+  licencia registrada sea auténtica y no es asesoramiento legal.
+
+## Inicio rápido (3 minutos)
+
+Requiere Python 3.9 o superior. Clona o descarga este repositorio y,
+desde el directorio de tu proyecto de Godot:
+
+```sh
+# 1. Crear el registro
+python /path/to/asset_ledger.py init .
+
+# 2. Registrar recursos (archivo, carpeta completa o un glob)
+python /path/to/asset_ledger.py add assets/textures --origin ai-generated \
+    --tool Tripo --model v2.5 --license "Commercial use (tool terms)"
+python /path/to/asset_ledger.py add assets/music/theme.ogg \
+    --origin third-party --license "CC-BY 4.0" \
+    --credit "Music by Example" --source-url "https://example.com/theme"
+python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
+    --license "All rights reserved (own work)"
+
+# 3. Auditar: archivos sin registrar, licencias vacías, registros de IA
+#    sin herramienta/modelo, registros que apuntan a archivos que no
+#    existen y registros duplicados. Código de salida 1 si hay
+#    problemas, así que encaja directamente en CI.
+python /path/to/asset_ledger.py scan .
+
+# 4. Generar STEAM_AI_DISCLOSURE.md, CREDITS.md y AUDIT.md.
+#    Los archivos se escriben aunque la auditoría falle, pero en ese
+#    caso el código de salida es 1 (0 si la auditoría pasa).
+python /path/to/asset_ledger.py report .
+```
+
+Pruébalo primero con el ejemplo incluido (sus archivos de recursos son
+marcadores de texto; la herramienta sigue rutas y registros de
+procedencia y nunca lee el contenido de los recursos):
+
+```sh
+cd example-project
+python ../asset_ledger.py scan .
+python ../asset_ledger.py report .
+```
+
+## Comandos
+
+| Comando | Qué hace |
+|---|---|
+| `init [project]` | Crea un `asset-ledger.json` vacío (`--force` para sobrescribir). |
+| `add <archivo\|carpeta\|glob>...` | Registra recursos. Una carpeta añade todos los archivos de recursos que contiene; `--as-glob` la registra como una sola entrada `carpeta/**`. Los duplicados se omiten. `--from-csv ARCHIVO` importa filas de un CSV escrito por `export-csv` (las celdas vacías se completan con las demás opciones de `add`). |
+| `export-csv [project]` | Exporta el registro a CSV para editarlo en una hoja de cálculo (`--out ARCHIVO`, por defecto `asset-ledger.csv`; `-` para la salida estándar). Se reimporta con `add --from-csv`. |
+| `scan [project]` | Audita el proyecto contra el registro. Código de salida 1 si encuentra problemas. `--json` para salida legible por máquina, `--exclude PATRÓN` (repetible) para exclusiones extra. |
+| `report [project]` | Escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` (`--out DIR` para elegir dónde). Los archivos se escriben aunque la auditoría falle; código de salida 1 si hay problemas, 0 si pasa. |
+
+`--help` funciona en cada comando; `--version` muestra la versión.
+
+Los archivos de recursos se detectan por extensión: `png jpg jpeg webp
+svg tga bmp hdr exr` (textura), `glb gltf obj fbx stl dae` (modelo),
+`wav ogg mp3 flac opus` (audio), `ttf otf` (fuente), `po translation` (localización). `txt`/`md` no se escanean (las notas inundarían cada escaneo), pero se detectan como `text` al añadirlos explícitamente; registra los datos `csv`/`json` de narrativa o localización que se incluyan en el juego con `--kind text` o `--kind localization`. `.godot/` y
+`.git/` siempre se excluyen de los escaneos. Un patrón `--exclude` sin
+barra (p. ej. `--exclude vendor`) coincide con ese nombre a cualquier
+profundidad, así que también excluye `a/vendor/`.
+
+## Formato del registro
+
+`asset-ledger.json` está pensado para guardarse en el control de
+versiones junto al proyecto:
+
+```json
+{
+  "schema_version": 1,
+  "project": "my-game",
+  "entries": [
+    {
+      "path": "assets/textures/hero.png",
+      "kind": "texture",
+      "origin": "ai-generated",
+      "tool": "Tripo",
+      "model": "v2.5",
+      "license": "Commercial use (tool terms)",
+      "credit": "",
+      "source_url": "",
+      "human_edited": true,
+      "notes": "Repainted the face by hand."
+    }
+  ]
+}
+```
+
+- `path` — una ruta de archivo relativa al proyecto o un glob (`*`,
+  `?`, `[...]`, `**` para cualquier profundidad).
+- `kind` — `texture`, `model`, `audio`, `font`, `text`, `localization`, `other` o `mixed`
+  (detectado automáticamente por la extensión al añadir).
+- `origin` — `ai-generated` (generado por IA), `ai-assisted`
+  (asistido por IA), `self-made` (hecho por ti) o `third-party`
+  (recurso externo).
+- `tool` / `model` — obligatorios según `scan` para orígenes de IA.
+- `license` — obligatoria según `scan` para cada registro.
+- `credit`, `source_url`, `human_edited`, `notes` — según corresponda.
+
+## Qué cubre el borrador de divulgación
+
+`STEAM_AI_DISCLOSURE.md` agrupa el contenido de IA pregenerado
+(recursos que se incluyen en el juego y que los jugadores ven u oyen)
+por tipo y herramienta, y produce un borrador listo para pegar junto
+con los registros que lo respaldan. Una sección aparte de generación
+en vivo te pide confirmar si el juego genera contenido con IA mientras
+se ejecuta y, si es así, describir las medidas que impiden contenido
+ilegal.
+
+Las reglas de Steam cambian. Consulta siempre la documentación
+vigente de la encuesta de contenido de Steamworks antes de enviar y
+edita el borrador tú mismo. Esta herramienta no es asesoramiento legal.
+
+## Preguntas frecuentes
+
+**¿Esto es asesoramiento legal?**
+No. La herramienta convierte tus propios registros en documentos
+borrador. No interpreta por ti las reglas de Steam ni ninguna
+licencia, y no puede decirte si un recurso concreto puede
+publicarse. En los casos dudosos, consulta la documentación
+vigente de Steamworks y, si hace falta, a un abogado.
+
+**¿Envía algo a Steamworks automáticamente?**
+No. Nunca se conecta a Steamworks, no guarda credenciales y no
+envía nada. `report` solo escribe archivos Markdown en local;
+tú lees el borrador, lo editas y lo pegas en la encuesta de
+contenido.
+
+**¿Verifica que una licencia registrada sea auténtica?**
+No. `scan` comprueba que el campo de licencia esté rellenado,
+no que la afirmación sea cierta. Guardar las pruebas detrás de
+cada registro (recibos, textos de licencia, términos de la
+herramienta) sigue siendo tu trabajo.
+
+**¿Es un complemento del editor de Godot?**
+No. Es una herramienta de línea de comandos independiente que
+lee la carpeta de tu proyecto desde fuera del editor. No hay
+panel ni complemento que activar, y nada de esta herramienta se
+incluye en tu juego.
+
+**¿Cómo lo adopto en un proyecto existente?**
+Ejecuta `init` y después `scan`: todos los archivos de recursos
+sin registro aparecerán en una lista, con lo que verás todo el
+trabajo pendiente de una vez. Registra los recursos carpeta a
+carpeta con `add` (usa `--as-glob` para carpetas grandes y
+uniformes), repite `scan` hasta que pase y guarda
+`asset-ledger.json` en el repositorio junto al proyecto. A
+partir de ahí, añade un registro cada vez que entre un recurso
+nuevo y ejecuta `scan` en CI para que los recursos sin registrar
+hagan fallar la compilación.
+
+## Limitaciones
+
+- La detección se basa solo en la extensión y la ruta del
+  archivo. La herramienta nunca lee el contenido de los
+  recursos, así que no puede saber si un archivo fue hecho
+  realmente con IA, y los recursos con extensiones poco
+  habituales se pasan por alto si no los registras a mano.
+- El registro es tan completo como tus anotaciones. Que `scan`
+  pase significa que cada archivo detectado tiene un registro
+  rellenado, no que los registros sean correctos ni que tu
+  divulgación esté completa.
+- El borrador de divulgación sigue la división entre contenido
+  pregenerado y generado en vivo tal como se entendía cuando se
+  escribió la plantilla. La redacción de Steam cambia con el
+  tiempo y algunos casos no están claros en la documentación
+  pública, así que trata el borrador como un punto de partida y
+  verifícalo con la encuesta de contenido vigente de Steamworks
+  antes de enviarlo.
+- Los recursos de la página de la tienda y de marketing que
+  viven fuera de la carpeta del proyecto solo quedan cubiertos
+  si los registras tú mismo en el registro.
+
+## Desarrollo
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+## Licencia
+
+MIT. Consulta [LICENSE](LICENSE).

@@ -16,14 +16,18 @@ recorded license is genuine, and it is not legal advice.
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import os
 import re
 import sys
 from collections import defaultdict
+from datetime import date
+from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
 
@@ -33,7 +37,11 @@ ASSET_EXTENSIONS = {
     ".glb", ".gltf", ".obj", ".fbx", ".stl", ".dae",           # 3D models
     ".wav", ".ogg", ".mp3", ".flac", ".opus",                  # audio
     ".ttf", ".otf",                                            # fonts
+    ".po", ".translation",                                     # localization
 }
+# Deliberately NOT asset extensions: .txt/.md (notes and docs would flood
+# every scan), .csv/.json (ambiguous data; record with --kind localization
+# or text explicitly when they ship as narrative/localization content).
 
 KIND_BY_EXTENSION = {}
 for _ext in (".png", ".jpg", ".jpeg", ".webp", ".svg", ".tga", ".bmp",
@@ -45,8 +53,15 @@ for _ext in (".wav", ".ogg", ".mp3", ".flac", ".opus"):
     KIND_BY_EXTENSION[_ext] = "audio"
 for _ext in (".ttf", ".otf"):
     KIND_BY_EXTENSION[_ext] = "font"
+for _ext in (".po", ".translation"):
+    KIND_BY_EXTENSION[_ext] = "localization"
+# Detected when a file is added explicitly, but not scanned as assets
+# (see ASSET_EXTENSIONS note above).
+for _ext in (".txt", ".md"):
+    KIND_BY_EXTENSION[_ext] = "text"
 
-KINDS = ("texture", "model", "audio", "font", "other", "mixed")
+KINDS = ("texture", "model", "audio", "font", "text", "localization",
+         "other", "mixed")
 ORIGINS = ("ai-generated", "ai-assisted", "self-made", "third-party")
 AI_ORIGINS = ("ai-generated", "ai-assisted")
 DEFAULT_EXCLUDE_DIRS = (".godot", ".git")
@@ -78,8 +93,49 @@ def is_glob(pattern: str) -> bool:
     return any(ch in pattern for ch in "*?[")
 
 
+# Each ``**/`` becomes ``(?:.*/)?``; repeated ones backtrack
+# exponentially on non-matching paths, so cap them well below the
+# blow-up point. Real ledger patterns need at most one or two.
+MAX_GLOB_STARSTAR = 3
+
+
+def validate_entry_path(path_str: str) -> str:
+    """Normalize and validate a ledger entry path; return POSIX form.
+
+    Entry paths must stay inside the project: absolute paths, drive
+    letters, and ``..`` segments are rejected, backslashes are
+    normalized to slashes, and ``**`` is capped (see above).
+    """
+    normalized = path_str.replace("\\", "/").strip()
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if not normalized:
+        raise LedgerError("entry 'path' must be a non-empty string")
+    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        raise LedgerError(
+            f"entry path must be relative to the project directory, "
+            f"not absolute: {path_str!r}"
+        )
+    if ".." in normalized.split("/"):
+        raise LedgerError(
+            f"entry path must not contain '..' segments: {path_str!r}"
+        )
+    if normalized.count("**") > MAX_GLOB_STARSTAR:
+        raise LedgerError(
+            f"entry path has too many '**' (max {MAX_GLOB_STARSTAR}): "
+            f"{path_str!r}"
+        )
+    return normalized
+
+
+@lru_cache(maxsize=512)
 def glob_to_regex(pattern: str) -> "re.Pattern[str]":
     """Translate a path glob (with ``**``) to a regex over POSIX paths."""
+    if pattern.count("**") > MAX_GLOB_STARSTAR:
+        raise LedgerError(
+            f"glob pattern has too many '**' (max {MAX_GLOB_STARSTAR}): "
+            f"{pattern!r}"
+        )
     i, n = 0, len(pattern)
     out = []
     while i < n:
@@ -139,20 +195,16 @@ def walk_project(project: Path, extra_excludes=()):
     relative path of files and directories.
     """
     exclude_res = [glob_to_regex(p) for p in extra_excludes]
+    # A pattern without a slash (e.g. ``vendor``) matches that name at
+    # any depth, so ``--exclude vendor`` also excludes ``a/vendor``.
+    plain_res = [glob_to_regex(p) for p in extra_excludes if "/" not in p]
 
     def excluded(rel: str) -> bool:
         if any(r.match(rel) or r.match(rel + "/") for r in exclude_res):
             return True
-        # A pattern without a slash (e.g. ``vendor``) matches that name at
-        # any depth, so ``--exclude vendor`` also excludes ``a/vendor``.
         parts = rel.split("/")
-        for pattern in extra_excludes:
-            if "/" in pattern:
-                continue
-            regex = glob_to_regex(pattern)
-            if any(regex.match(part) for part in parts):
-                return True
-        return False
+        return any(regex.match(part)
+                   for regex in plain_res for part in parts)
 
     assets, all_files = [], []
     for root, dirs, files in os.walk(project):
@@ -218,6 +270,8 @@ def load_ledger(path: Path) -> dict:
                 f"ledger entry 'path' must be a non-empty string, "
                 f"got {entry_path!r}: {entry!r}"
             )
+        entry_path = validate_entry_path(entry_path)
+        entry["path"] = entry_path
         origin = entry.get("origin")
         if origin not in ORIGINS:
             raise LedgerError(
@@ -233,11 +287,26 @@ def load_ledger(path: Path) -> dict:
     return data
 
 
+def write_text_no_symlink(path: Path, text: str, **kwargs) -> None:
+    """Write text, refusing to follow a symlink at ``path``.
+
+    A project received from someone else could plant a symlink where a
+    report, CSV, or ledger is written and redirect the write outside
+    the project; refuse instead of following it.
+    """
+    if path.is_symlink():
+        raise LedgerError(
+            f"refusing to write through a symlink: {path} "
+            f"(remove the link or choose a different output path)"
+        )
+    path.write_text(text, encoding="utf-8", **kwargs)
+
+
 def save_ledger(path: Path, data: dict) -> None:
     try:
-        path.write_text(
+        write_text_no_symlink(
+            path,
             json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
         )
     except OSError as exc:
         raise LedgerError(
@@ -257,6 +326,7 @@ def new_entry(path_str, kind=None, origin="self-made", tool="", model="",
         raise LedgerError(
             f"invalid kind {kind!r}; choose one of: {', '.join(KINDS)}"
         )
+    path_str = validate_entry_path(path_str)
     return {
         "path": path_str,
         "kind": kind or detect_kind(path_str),
@@ -272,6 +342,130 @@ def new_entry(path_str, kind=None, origin="self-made", tool="", model="",
 
 
 # --------------------------------------------------------------------------
+# CSV export / import (spreadsheet editing)
+# --------------------------------------------------------------------------
+
+CSV_FIELDS = ENTRY_FIELDS
+_TRUE_WORDS = {"true", "yes", "y", "1"}
+_FALSE_WORDS = {"false", "no", "n", "0", ""}
+
+
+_FORMULA_LEADERS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_cell(value) -> str:
+    """Format one cell; neutralize spreadsheet formula injection.
+
+    Leading spaces/tabs are skipped when judging: some spreadsheets
+    trim them and would still evaluate ``" =2+5"`` as a formula.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    text = "" if value is None else str(value)
+    if text.lstrip(" \t\r\n")[:1] in _FORMULA_LEADERS:
+        text = "'" + text
+    return text
+
+
+def _uncsv_cell(text: str) -> str:
+    if (len(text) > 1 and text[0] == "'"
+            and text[1:].lstrip(" \t\r\n")[:1] in _FORMULA_LEADERS):
+        return text[1:]
+    return text
+
+
+def render_csv(ledger: dict) -> str:
+    """Ledger entries as CSV text (header = ENTRY_FIELDS)."""
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer)
+    writer.writerow(CSV_FIELDS)
+    for entry in sorted(ledger["entries"], key=lambda e: e["path"]):
+        writer.writerow([_csv_cell(entry.get(field, ""))
+                         for field in CSV_FIELDS])
+    return buffer.getvalue()
+
+
+def _parse_bool(value: str, row_number: int) -> bool:
+    word = value.strip().lower()
+    if word in _TRUE_WORDS:
+        return True
+    if word in _FALSE_WORDS:
+        return False
+    raise LedgerError(
+        f"CSV row {row_number}: invalid human_edited {value!r}; "
+        f"use true or false"
+    )
+
+
+def parse_csv_entries(text: str, defaults: dict) -> list:
+    """Parse CSV text into validated entries.
+
+    ``defaults`` supplies values for blank cells (from the add options).
+    Every row is validated before anything is written; the first bad row
+    raises LedgerError naming its line number in the file.
+    """
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    if not reader.fieldnames:
+        raise LedgerError("CSV file is empty; expected a header row with "
+                          f"columns: {', '.join(CSV_FIELDS)}")
+    header = [(name or "").strip() for name in reader.fieldnames]
+    unknown = [name for name in header if name and name not in CSV_FIELDS]
+    if unknown:
+        raise LedgerError(
+            f"CSV header has unknown column(s): {', '.join(unknown)}; "
+            f"expected columns: {', '.join(CSV_FIELDS)}"
+        )
+    if "path" not in header:
+        raise LedgerError(
+            f"CSV header has no 'path' column; "
+            f"expected columns: {', '.join(CSV_FIELDS)}"
+        )
+    entries = []
+    for row in reader:
+        row_number = reader.line_num
+        if None in row and row[None]:
+            raise LedgerError(
+                f"CSV row {row_number}: more values than header columns"
+            )
+        cells = {}
+        for field in CSV_FIELDS:
+            raw = row.get(field)
+            cells[field] = _uncsv_cell(raw.strip()) if raw else ""
+        if not any(cells.values()):
+            continue  # blank line
+        path_str = cells["path"].replace("\\", "/")
+        if not path_str:
+            raise LedgerError(f"CSV row {row_number}: 'path' is empty")
+        kind = cells["kind"] or defaults.get("kind")
+        if kind is None and is_glob(path_str):
+            kind = detect_kind(path_str)
+            if kind == "other":
+                kind = "mixed"
+        human_edited = (
+            _parse_bool(cells["human_edited"], row_number)
+            if cells["human_edited"]
+            else bool(defaults.get("human_edited"))
+        )
+        try:
+            entries.append(new_entry(
+                path_str, kind=kind,
+                origin=cells["origin"] or defaults.get("origin")
+                or "self-made",
+                tool=cells["tool"] or defaults.get("tool", ""),
+                model=cells["model"] or defaults.get("model", ""),
+                license_=cells["license"] or defaults.get("license", ""),
+                credit=cells["credit"] or defaults.get("credit", ""),
+                source_url=(cells["source_url"]
+                            or defaults.get("source_url", "")),
+                human_edited=human_edited,
+                notes=cells["notes"] or defaults.get("notes", ""),
+            ))
+        except LedgerError as exc:
+            raise LedgerError(f"CSV row {row_number}: {exc}")
+    return entries
+
+
+# --------------------------------------------------------------------------
 # Audit
 # --------------------------------------------------------------------------
 
@@ -280,9 +474,16 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
     assets, all_files = walk_project(project, extra_excludes)
     entries = ledger["entries"]
 
+    # Compile each glob once and look exact paths up in a set, instead
+    # of re-matching (and re-compiling) every entry per asset file.
+    exact_paths = {e["path"] for e in entries if not is_glob(e["path"])}
+    glob_res = {e["path"]: glob_to_regex(e["path"])
+                for e in entries if is_glob(e["path"])}
+
     unrecorded = [
         a for a in assets
-        if not any(entry_matches(e["path"], a) for e in entries)
+        if a not in exact_paths
+        and not any(regex.match(a) for regex in glob_res.values())
     ]
     missing_license = [
         e["path"] for e in entries if not str(e.get("license", "")).strip()
@@ -293,13 +494,14 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
         and (not str(e.get("tool", "")).strip()
              or not str(e.get("model", "")).strip())
     ]
+    all_files_set = set(all_files)
     dangling = []
     for e in entries:
         p = e["path"]
         if is_glob(p):
-            if not any(entry_matches(p, f) for f in all_files):
+            if not any(glob_res[p].match(f) for f in all_files):
                 dangling.append(p)
-        elif p not in all_files and not (project / p).exists():
+        elif p not in all_files_set and not (project / p).exists():
             dangling.append(p)
 
     path_counts = defaultdict(int)
@@ -367,10 +569,82 @@ def _rel_to_project(project: Path, target: Path) -> str:
         raise LedgerError(f"path is outside the project directory: {target}")
 
 
+def _entry_count(count: int) -> str:
+    """'1 entry' / 'N entries' for CLI output."""
+    return f"{count} entr{'y' if count == 1 else 'ies'}"
+
+def cmd_export_csv(args) -> int:
+    project = resolve_project(args.project)
+    ledger = load_ledger(ledger_path(project, args.ledger))
+    # utf-8-sig (BOM) so Excel opens non-ASCII text correctly.
+    text = "\ufeff" + render_csv(ledger)
+    if args.out == "-":
+        sys.stdout.write(text)
+        return 0
+    out_path = Path(args.out) if args.out else project / "asset-ledger.csv"
+    if not out_path.is_absolute():
+        out_path = Path.cwd() / out_path
+    try:
+        write_text_no_symlink(out_path, text, newline="")
+    except OSError as exc:
+        raise LedgerError(
+            f"cannot write CSV: {out_path} ({exc}); "
+            f"check that the directory exists and is writable"
+        )
+    print(f"wrote {out_path} ({_entry_count(len(ledger['entries']))})")
+    return 0
+
+
+def _add_from_csv(args, project: Path, path: Path, ledger: dict) -> int:
+    csv_path = Path(args.from_csv)
+    if not csv_path.is_absolute():
+        csv_path = Path.cwd() / csv_path
+    try:
+        # utf-8-sig accepts both BOM (Excel) and plain UTF-8 files.
+        with open(csv_path, encoding="utf-8-sig", newline="") as handle:
+            text = handle.read()
+    except UnicodeDecodeError as exc:
+        raise LedgerError(
+            f"CSV file is not valid UTF-8 text: {csv_path} ({exc}); "
+            f"re-save the file as UTF-8"
+        )
+    except OSError as exc:
+        raise LedgerError(f"cannot read CSV file: {csv_path} ({exc})")
+    defaults = {
+        "kind": args.kind, "origin": args.origin, "tool": args.tool,
+        "model": args.model, "license": args.license,
+        "credit": args.credit, "source_url": args.source_url,
+        "human_edited": args.human_edited, "notes": args.notes,
+    }
+    # All rows validated here, before anything is written.
+    parsed = parse_csv_entries(text, defaults)
+    existing = {e["path"] for e in ledger["entries"]}
+    added, skipped = 0, 0
+    for entry in parsed:
+        if entry["path"] in existing:
+            skipped += 1
+            continue
+        ledger["entries"].append(entry)
+        existing.add(entry["path"])
+        added += 1
+    ledger["entries"].sort(key=lambda e: e["path"])
+    save_ledger(path, ledger)
+    print(f"added {added} entr{'y' if added == 1 else 'ies'} from CSV, "
+          f"skipped {skipped} already recorded; "
+          f"ledger now has {_entry_count(len(ledger['entries']))}")
+    return 0
+
+
 def cmd_add(args) -> int:
+    if bool(args.targets) == bool(args.from_csv):
+        raise LedgerError(
+            "give asset targets, or --from-csv FILE, but not both"
+        )
     project = resolve_project(args.project)
     path = ledger_path(project, args.ledger)
     ledger = load_ledger(path)
+    if args.from_csv:
+        return _add_from_csv(args, project, path, ledger)
     existing = {e["path"] for e in ledger["entries"]}
 
     # Validate every target before writing anything.
@@ -423,7 +697,7 @@ def cmd_add(args) -> int:
     save_ledger(path, ledger)
     print(f"added {added} entr{'y' if added == 1 else 'ies'}, "
           f"skipped {skipped} already recorded; "
-          f"ledger now has {len(ledger['entries'])} entries")
+          f"ledger now has {_entry_count(len(ledger['entries']))}")
     return 0
 
 
@@ -472,11 +746,25 @@ def _group_ai_entries(entries):
     return dict(sorted(groups.items()))
 
 
-def render_steam_disclosure(ledger: dict) -> str:
+STEAM_CONTENT_SURVEY_URL = (
+    "https://partner.steamgames.com/doc/gettingstarted/contentsurvey"
+)
+
+
+def render_steam_disclosure(ledger: dict, generated_on=None) -> str:
     entries = ledger["entries"]
     groups = _group_ai_entries(entries)
+    if generated_on is None:
+        generated_on = date.today()
     lines = [
         "# Steam AI Disclosure — draft",
+        "",
+        f"- Generated: {generated_on.isoformat()}",
+        f"- Official source: {STEAM_CONTENT_SURVEY_URL} "
+        f"(Steamworks Content Survey, Generative Artificial "
+        f"Intelligence Content). Wording checked against that page; "
+        f"re-check it before submitting, as some survey answers cannot "
+        f"be changed after approval without contacting Steam Support.",
         "",
         DISCLAIMER,
         "",
@@ -487,22 +775,33 @@ def render_steam_disclosure(ledger: dict) -> str:
         lines += [
             "No AI-generated or AI-assisted assets are recorded in the "
             "ledger. If that is accurate, the pre-generated section of the "
-            "Content Survey can state that no AI-generated content ships "
-            "with the game.",
+            "Content Survey can state that no content created with the "
+            "help of AI tools ships with the game.",
             "",
         ]
     else:
         draft = [
-            "This game contains AI-generated content that ships with the "
-            "game and is consumed by players, in the following areas:",
+            "This game contains content created with the help of AI "
+            "tools that ships with the game and is consumed by "
+            "players, in the following areas:",
             "",
         ]
         for (kind, tool), items in groups.items():
             models = sorted({str(e.get("model", "")).strip()
                              for e in items if str(e.get("model", "")).strip()})
             edited = sum(1 for e in items if e.get("human_edited"))
-            line = (f"- {kind} assets ({len(items)} recorded item(s)), "
-                    f"generated with {tool}")
+            generated = sum(1 for e in items
+                            if e.get("origin") == "ai-generated")
+            assisted = sum(1 for e in items
+                           if e.get("origin") == "ai-assisted")
+            origin_parts = []
+            if generated:
+                origin_parts.append(f"{generated} AI-generated")
+            if assisted:
+                origin_parts.append(f"{assisted} AI-assisted")
+            line = (f"- {kind} assets ({len(items)} recorded item(s): "
+                    f"{', '.join(origin_parts)}), "
+                    f"created with the help of {tool}")
             if models:
                 line += f" (model(s): {', '.join(models)})"
             if edited:
@@ -511,11 +810,22 @@ def render_steam_disclosure(ledger: dict) -> str:
             draft.append(line + ".")
         draft += [
             "",
-            "All AI-generated content was reviewed by the developer before "
-            "release and follows the same content rules as the rest of "
-            "the game.",
+            "All content created with the help of AI tools was "
+            "reviewed by the developer before release and follows the "
+            "same content rules as the rest of the game.",
+            "",
+            "The game contains no illegal or infringing content, and "
+            "its store page and marketing materials accurately "
+            "represent the game.",
         ]
         lines += ["```text", *draft, "```", ""]
+        lines += [
+            "The last sentence of the draft (no illegal or infringing "
+            "content; marketing accurately represents the game) is "
+            "optional: keep it only if it is true for your game, "
+            "otherwise delete or rewrite it before pasting.",
+            "",
+        ]
         lines += ["### Recorded items behind this draft", ""]
         for (kind, tool), items in groups.items():
             lines.append(f"#### {kind} — {tool}")
@@ -525,6 +835,23 @@ def render_steam_disclosure(ledger: dict) -> str:
                 lines.append(f"- `{e['path']}` ({e.get('origin')}){note}")
             lines.append("")
     lines += [
+        "## Store page and marketing materials (confirm before "
+        "submitting)",
+        "",
+        "The official wording does not explicitly name store-page or "
+        "marketing assets in the AI section, but survey answers are "
+        "checked against the build and the store page, and the game "
+        "must match its marketing materials. Check conservatively so "
+        "nothing is missed:",
+        "",
+        "- [ ] No AI tools were used for the store capsule, "
+        "screenshots, trailer, or store description text.",
+        "- [ ] AI tools were used for store or marketing materials. "
+        "List what was made with which tool below, and consider "
+        "describing it in the Content Survey:",
+        "",
+        "  Store/marketing AI use: _________________________________",
+        "",
         "## Live-generated AI content (confirm before submitting)",
         "",
         "- [ ] The game does **not** generate content with AI while it "
@@ -626,10 +953,19 @@ def cmd_report(args) -> int:
         "CREDITS.md": render_credits(ledger),
         "AUDIT.md": render_audit(project, ledger, result),
     }
+    # Refuse before writing anything if any output is a symlink, so a
+    # planted link cannot redirect one report outside the project
+    # while the others are written normally.
+    for name in outputs:
+        if (out_dir / name).is_symlink():
+            raise LedgerError(
+                f"refusing to write through a symlink: {out_dir / name} "
+                f"(remove the link or choose a different output path)"
+            )
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         for name, text in outputs.items():
-            (out_dir / name).write_text(text, encoding="utf-8")
+            write_text_no_symlink(out_dir / name, text)
             print(f"wrote {out_dir / name}")
     except OSError as exc:
         raise LedgerError(
@@ -674,9 +1010,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.set_defaults(func=cmd_init)
 
     p_add = sub.add_parser(
-        "add", help="add a file, a folder (bulk), or a glob pattern")
-    p_add.add_argument("targets", nargs="+",
+        "add", help="add a file, a folder (bulk), a glob pattern, or "
+                    "rows from a CSV file (--from-csv)")
+    p_add.add_argument("targets", nargs="*",
                        help="file, folder, or glob (e.g. 'assets/textures/**')")
+    p_add.add_argument("--from-csv", default=None, metavar="FILE",
+                       help="import entries from a CSV file (as written by "
+                            "export-csv); blank cells fall back to the "
+                            "other add options, duplicates are skipped")
     p_add.add_argument("--project", default=".",
                        help="project directory (default: current directory)")
     p_add.add_argument("--ledger", default=None,
@@ -697,6 +1038,15 @@ def build_parser() -> argparse.ArgumentParser:
                        help="record a folder as one 'folder/**' glob entry "
                             "instead of one entry per file")
     p_add.set_defaults(func=cmd_add)
+
+    p_export = sub.add_parser(
+        "export-csv", help="export the ledger to CSV for spreadsheet "
+                           "editing (re-import with add --from-csv)")
+    common(p_export)
+    p_export.add_argument("--out", default=None, metavar="FILE",
+                          help="output CSV file (default: "
+                               "<project>/asset-ledger.csv; '-' for stdout)")
+    p_export.set_defaults(func=cmd_export_csv)
 
     p_scan = sub.add_parser(
         "scan", help="audit the project against the ledger (exit 1 on "

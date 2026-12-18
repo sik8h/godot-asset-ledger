@@ -1,0 +1,190 @@
+# godot-asset-ledger
+
+[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh.md) · [Español](README.es.md)
+
+Godot ゲームのすべてのアセットがどこから来たかを記録し、その記録から
+Steam の AI 開示文の下書き、クレジット一覧、監査レポートを生成します。
+
+Steam は、リリースするすべてのゲームに対して、AI 生成コンテンツが
+何を含むかを申告するよう求めます。提出直前に記憶を頼りに答えると、
+開示内容が間違いやすくなります。このツールは、プロジェクト内に
+プレーンな JSON 台帳（`asset-ledger.json`）を保持します。各アセット
+（または glob でまとめたアセット群）について、種類、AI で作ったかどうか、
+使用したツールとモデル、ライセンス、クレジット表記を記録しておくと、
+リリース時に必要な文書がその台帳から生成されます。
+
+- **単一ファイル、Python 標準ライブラリのみ。** 依存関係、アカウント、
+  クラウド、テレメトリはありません。
+- **Steamworks には一切触れません。** 認証情報を保持せず、何も提出
+  しません。下書きを読んで編集し、自分で貼り付けてください。
+- **記録された内容をそのまま報告するだけです。** 記録されたライセンスが
+  本物かどうかは検証しません。法律上の助言ではありません。
+
+## クイックスタート（3分）
+
+Python 3.9 以上が必要です。このリポジトリをクローンまたはダウンロードし、
+Godot プロジェクトのディレクトリから実行します。
+
+```sh
+# 1. 台帳を作成
+python /path/to/asset_ledger.py init .
+
+# 2. アセットを記録（ファイル、フォルダ一括、glob のいずれも可）
+python /path/to/asset_ledger.py add assets/textures --origin ai-generated \
+    --tool Tripo --model v2.5 --license "Commercial use (tool terms)"
+python /path/to/asset_ledger.py add assets/music/theme.ogg \
+    --origin third-party --license "CC-BY 4.0" \
+    --credit "Music by Example" --source-url "https://example.com/theme"
+python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
+    --license "All rights reserved (own work)"
+
+# 3. 監査: 未記録ファイル、ライセンスが空の記録、AI なのにツール/モデルが
+#    空の記録、存在しないファイルを指す記録、重複した記録。
+#    問題があれば終了コード 1 なので、そのまま CI に組み込めます。
+python /path/to/asset_ledger.py scan .
+
+# 4. STEAM_AI_DISCLOSURE.md、CREDITS.md、AUDIT.md を生成。
+#    監査で問題が見つかってもファイルは書き出されますが、
+#    その場合の終了コードは 1 です（合格時は 0）。
+python /path/to/asset_ledger.py report .
+```
+
+まず同梱のサンプルで試してください（サンプルのアセットファイルは
+テキストのプレースホルダです。このツールはパスと来歴の記録を扱い、
+アセットの中身は読みません）。
+
+```sh
+cd example-project
+python ../asset_ledger.py scan .
+python ../asset_ledger.py report .
+```
+
+## コマンド
+
+| コマンド | 内容 |
+|---|---|
+| `init [project]` | 空の `asset-ledger.json` を作成（`--force` で上書き）。 |
+| `add <ファイル\|フォルダ\|glob>...` | アセットを記録。フォルダを指定すると中のアセットファイルをすべて追加し、`--as-glob` を付けると `フォルダ/**` の1件として記録します。重複はスキップされます。`--from-csv ファイル` は `export-csv` で書き出した CSV の行を取り込みます（空欄は他の `add` オプションで補完）。 |
+| `export-csv [project]` | 台帳を表計算ソフト編集用の CSV に書き出し（`--out ファイル`、既定 `asset-ledger.csv`、`-` で標準出力）。`add --from-csv` で再取り込みできます。 |
+| `scan [project]` | プロジェクトと台帳を照合して監査。問題があれば終了コード 1。`--json` で機械可読な出力、`--exclude パターン`（繰り返し可）で追加の除外。 |
+| `report [project]` | `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し（`--out フォルダ` で出力先を指定）。監査で問題が見つかってもファイルは書き出され、問題があれば終了コード 1、合格すれば 0。 |
+
+すべてのコマンドで `--help` が使え、`--version` でバージョンを表示します。
+
+アセットファイルは拡張子で検出します: `png jpg jpeg webp svg tga bmp hdr
+exr`（テクスチャ）、`glb gltf obj fbx stl dae`（モデル）、
+`wav ogg mp3 flac opus`（オーディオ）、`ttf otf`（フォント）、`po translation`（ローカライズ）。`txt`/`md` はスキャン対象外ですが（メモで埋まってしまうため）、明示的に追加すると `text` と判定されます。同梱する `csv`/`json` のテキスト・ローカライズデータは `--kind text` または `--kind localization` で明示して記録してください。
+`.godot/` と `.git/` はスキャンから常に除外されます。
+`--exclude` にスラッシュのない名前（例: `--exclude vendor`）を指定すると、
+深さに関係なくその名前のフォルダを除外するため、`a/vendor/` も除外されます。
+
+## 台帳の形式
+
+`asset-ledger.json` はバージョン管理にコミットすることを前提としています。
+
+```json
+{
+  "schema_version": 1,
+  "project": "my-game",
+  "entries": [
+    {
+      "path": "assets/textures/hero.png",
+      "kind": "texture",
+      "origin": "ai-generated",
+      "tool": "Tripo",
+      "model": "v2.5",
+      "license": "Commercial use (tool terms)",
+      "credit": "",
+      "source_url": "",
+      "human_edited": true,
+      "notes": "Repainted the face by hand."
+    }
+  ]
+}
+```
+
+- `path` — プロジェクト相対のファイルパス、または glob（`*`、`?`、
+  `[...]`、任意の深さの `**`）。
+- `kind` — `texture`、`model`、`audio`、`font`、`text`、`localization`、`other`、`mixed`
+  （追加時に拡張子から自動判定）。
+- `origin` — `ai-generated`（AI 生成）、`ai-assisted`（AI 補助）、
+  `self-made`（自作）、`third-party`（外部アセット）。
+- `tool` / `model` — AI 由来の場合、`scan` が空の値を問題として報告します。
+- `license` — すべての記録について、`scan` が空の値を問題として報告します。
+- `credit`、`source_url`、`human_edited`、`notes` — 該当する場合に記録。
+
+## 開示文の下書きが扱う範囲
+
+`STEAM_AI_DISCLOSURE.md` は、事前生成 AI コンテンツ（ゲームに同梱され、
+プレイヤーが見たり聞いたりするもの）を種類とツールごとにまとめ、
+貼り付け可能な下書きと、その根拠となる記録を生成します。
+ライブ生成については別途確認欄があり、ゲームの実行中に AI が
+コンテンツを生成するかどうか、生成する場合は違法なコンテンツを防ぐ
+仕組みを記述するよう求めます。
+
+Steam のルールは変わります。提出前に Steamworks コンテンツ調査の
+現行ドキュメントを必ず確認し、下書きは自分で編集してください。
+このツールは法律上の助言ではありません。
+
+## よくある質問
+
+**これは法律上の助言ですか？**
+いいえ。このツールは、あなた自身の記録を下書き文書に変換するだけです。
+Steam のルールやライセンスを代わりに解釈することはなく、特定の
+アセットを出荷してよいかどうかも判断できません。境界が曖昧な場合は、
+Steamworks の現行ドキュメントを確認し、必要に応じて弁護士に
+相談してください。
+
+**Steamworks に何か自動で送信しますか？**
+いいえ。Steamworks に接続することは一切なく、認証情報も保持せず、
+何も送信しません。`report` はローカルに Markdown ファイルを
+書き出すだけです。下書きを読んで編集し、コンテンツ調査に
+自分で貼り付けてください。
+
+**記録されたライセンスが本物かどうか検証しますか？**
+いいえ。`scan` が確認するのはライセンス欄が入力されているかどうかで、
+その主張が真実かどうかではありません。各記録の根拠（領収書、
+ライセンス文、ツールの利用規約）を保管するのは、引き続き
+あなたの仕事です。
+
+**Godot エディタのプラグインですか？**
+いいえ。エディタの外からプロジェクトフォルダを読む、独立した
+コマンドラインツールです。有効化するエディタドックやプラグインは
+なく、このツールの何かがゲームに同梱されることもありません。
+
+**既存プロジェクトにはどう導入しますか？**
+`init` を実行し、次に `scan` を実行してください。記録のない
+アセットファイルがすべて一覧表示され、残作業の全体像が一度に
+分かります。`add` でフォルダごとに記録し（大きく均一なフォルダには
+`--as-glob` を使います）、`scan` が通るまで繰り返して、
+`asset-ledger.json` をプロジェクトと一緒にコミットしてください。
+それ以降は、新しいアセットがプロジェクトに入るたびに記録を追加し、
+CI で `scan` を実行して、記録のないアセットがあればビルドを
+失敗させてください。
+
+## 制限事項
+
+- 検出はファイルの拡張子とパスだけに基づきます。このツールは
+  アセットの中身を一切読まないため、ファイルが実際に AI で
+  作られたかどうかは分からず、珍しい拡張子のアセットは手で
+  記録しない限り見落とします。
+- 台帳の完全さは、あなたの記録の完全さまでです。`scan` が通ることは、
+  検出されたすべてのファイルに入力済みの記録があるという意味であり、
+  記録が正しいことや、開示が完全であることを意味しません。
+- 開示文の下書きは、テンプレート作成時点で理解されていた
+  事前生成／ライブ生成の区分に従います。Steam の文言は時間とともに
+  変わり、公開ドキュメントで明確に定まっていないケースもあります。
+  下書きは出発点として扱い、提出前に Steamworks コンテンツ調査の
+  現行版と照合してください。
+- プロジェクトフォルダの外にあるストアページやマーケティング用の
+  アセットは、あなた自身が台帳に記録した場合にのみ対象になります。
+
+## 開発
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+## ライセンス
+
+MIT。[LICENSE](LICENSE) を参照してください。

@@ -1,0 +1,175 @@
+# godot-asset-ledger
+
+[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh.md) · [Español](README.es.md)
+
+记录 Godot 游戏中每个素材的来源，并把这份记录转换成 Steam AI
+披露声明草稿、致谢名单和审计报告。
+
+Steam 要求每一款发布的游戏申报其包含的 AI 生成内容。在提交时凭记忆
+回答，正是披露出错的原因。本工具在项目内维护一份纯 JSON 台账
+（`asset-ledger.json`）：为每个素材（或用 glob 批量表示的一组素材）
+记录它是什么、是否由 AI 制作、使用的工具和模型、许可证以及致谢
+署名。发布时，提交周所需的文档即可从台账生成。
+
+- **单文件，仅用 Python 标准库。** 无依赖、无账号、无云服务、无遥测。
+- **绝不接触 Steamworks。** 不保存任何凭据，不提交任何内容。
+  请自行阅读草稿、修改后粘贴。
+- **只报告你的记录，别无其他。** 不验证所记录的许可证是否真实，
+  本工具不构成法律建议。
+
+## 快速开始（3 分钟）
+
+需要 Python 3.9 或更高版本。克隆或下载本仓库，然后在你的 Godot
+项目目录中运行：
+
+```sh
+# 1. 创建台账
+python /path/to/asset_ledger.py init .
+
+# 2. 记录素材（文件、整个文件夹，或 glob 均可）
+python /path/to/asset_ledger.py add assets/textures --origin ai-generated \
+    --tool Tripo --model v2.5 --license "Commercial use (tool terms)"
+python /path/to/asset_ledger.py add assets/music/theme.ogg \
+    --origin third-party --license "CC-BY 4.0" \
+    --credit "Music by Example" --source-url "https://example.com/theme"
+python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
+    --license "All rights reserved (own work)"
+
+# 3. 审计：未记录的文件、许可证为空的记录、AI 素材却缺少工具/模型
+#    的记录、指向不存在文件的记录、重复记录。
+#    发现问题时退出码为 1，可直接接入 CI。
+python /path/to/asset_ledger.py scan .
+
+# 4. 生成 STEAM_AI_DISCLOSURE.md、CREDITS.md、AUDIT.md。
+#    即使审计发现问题，文件仍会写出，但此时退出码为 1
+#    （审计通过时为 0）。
+python /path/to/asset_ledger.py report .
+```
+
+先在附带的示例上试一试（示例中的素材文件是文本占位文件；
+本工具跟踪路径和来源记录，从不读取素材内容）：
+
+```sh
+cd example-project
+python ../asset_ledger.py scan .
+python ../asset_ledger.py report .
+```
+
+## 命令
+
+| 命令 | 作用 |
+|---|---|
+| `init [project]` | 创建空的 `asset-ledger.json`（`--force` 覆盖）。 |
+| `add <文件\|文件夹\|glob>...` | 记录素材。指定文件夹会添加其中全部素材文件；加 `--as-glob` 则记录为一条 `文件夹/**`。重复项会被跳过。`--from-csv 文件` 导入 `export-csv` 写出的 CSV 行（空单元格用其他 `add` 选项补齐）。 |
+| `export-csv [project]` | 将台账导出为 CSV 以便用电子表格编辑（`--out 文件`，默认 `asset-ledger.csv`，`-` 输出到标准输出）。可用 `add --from-csv` 重新导入。 |
+| `scan [project]` | 将项目与台账对照审计。发现问题退出码为 1。`--json` 输出机器可读结果，`--exclude 模式`（可重复）追加排除项。 |
+| `report [project]` | 写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`（`--out 目录` 指定位置）。即使审计发现问题也会写出文件；有问题退出码为 1，通过为 0。 |
+
+每个命令都支持 `--help`；`--version` 显示版本。
+
+素材文件按扩展名识别：`png jpg jpeg webp svg tga bmp hdr exr`（纹理）、
+`glb gltf obj fbx stl dae`（模型）、`wav ogg mp3 flac opus`（音频）、
+`ttf otf`（字体）、`po translation`（本地化）。`txt`/`md` 不参与扫描（笔记会淹没扫描结果），但显式添加时识别为 `text`。随游戏发布的 `csv`/`json` 文本或本地化数据，请用 `--kind text` 或 `--kind localization` 显式记录。`.godot/` 和 `.git/` 始终排除在扫描之外。
+`--exclude` 传入不带斜杠的名称（如 `--exclude vendor`）时，
+会排除任意深度的同名文件夹，因此 `a/vendor/` 也会被排除。
+
+## 台账格式
+
+`asset-ledger.json` 设计为提交到版本控制系统：
+
+```json
+{
+  "schema_version": 1,
+  "project": "my-game",
+  "entries": [
+    {
+      "path": "assets/textures/hero.png",
+      "kind": "texture",
+      "origin": "ai-generated",
+      "tool": "Tripo",
+      "model": "v2.5",
+      "license": "Commercial use (tool terms)",
+      "credit": "",
+      "source_url": "",
+      "human_edited": true,
+      "notes": "Repainted the face by hand."
+    }
+  ]
+}
+```
+
+- `path` — 项目相对文件路径，或 glob（`*`、`?`、`[...]`、
+  任意深度的 `**`）。
+- `kind` — `texture`、`model`、`audio`、`font`、`text`、`localization`、`other` 或 `mixed`
+  （添加时按扩展名自动识别）。
+- `origin` — `ai-generated`（AI 生成）、`ai-assisted`（AI 辅助）、
+  `self-made`（自制）或 `third-party`（第三方素材）。
+- `tool` / `model` — AI 来源时，`scan` 会把空值报告为问题。
+- `license` — 对每条记录，`scan` 都会把空值报告为问题。
+- `credit`、`source_url`、`human_edited`、`notes` — 视情况记录。
+
+## 披露草稿涵盖的范围
+
+`STEAM_AI_DISCLOSURE.md` 将预生成 AI 内容（随游戏发布、玩家能看到
+或听到的素材）按种类和工具分组，生成可直接粘贴的草稿及其背后的
+记录。实时生成内容另有确认栏，要求你确认游戏运行时是否用 AI
+生成内容，若是，则描述防止非法内容的防护措施。
+
+Steam 的规则会变化。提交前务必查阅 Steamworks 内容调查的现行文档，
+并自行修改草稿。本工具不构成法律建议。
+
+## 常见问题
+
+**这是法律建议吗？**
+不是。本工具只是把你自己的记录转换成草稿文档。它不会替你解读
+Steam 的规则或任何许可证，也无法判断某个素材是否可以发布。
+遇到界限不清的情况，请查阅 Steamworks 的现行文档，必要时
+咨询律师。
+
+**它会自动向 Steamworks 提交任何内容吗？**
+不会。它从不连接 Steamworks，不保存任何凭据，也不提交任何
+内容。`report` 只是在本地写入 Markdown 文件；请你阅读草稿、
+自行修改，再粘贴到内容调查中。
+
+**它会验证记录的许可证是否真实吗？**
+不会。`scan` 检查的是许可证字段是否已填写，而不是该说法
+是否属实。保管每条记录背后的证据（收据、许可证文本、
+工具条款）仍然是你的工作。
+
+**它是 Godot 编辑器插件吗？**
+不是。它是一个独立的命令行工具，从编辑器外部读取你的项目
+文件夹。没有需要启用的编辑器面板或插件，本工具的任何部分
+也不会随你的游戏一起发布。
+
+**如何在现有项目中采用它？**
+先运行 `init`，再运行 `scan`：所有没有记录的素材文件都会被
+列出，一次就能看清全部待办。按文件夹用 `add` 逐个记录
+（对大型且统一的文件夹使用 `--as-glob`），反复运行 `scan`
+直到通过，然后把 `asset-ledger.json` 与项目一起提交。此后，
+每当有新素材进入项目就添加一条记录，并在 CI 中运行 `scan`，
+让未记录的素材使构建失败。
+
+## 限制
+
+- 检测仅依据文件扩展名和路径。本工具从不读取素材内容，因此
+  无法判断文件是否真的由 AI 制作；扩展名不常见的素材若不
+  手动记录就会被漏掉。
+- 台账的完整程度只取决于你的记录。`scan` 通过意味着每个被
+  检测到的文件都有一条已填写的记录——并不意味着记录正确，
+  也不意味着你的披露完整。
+- 披露草稿遵循模板编写时所理解的预生成／实时生成划分。
+  Steam 的措辞会随时间变化，有些情况在公开文档中也没有
+  明确结论，因此请把草稿当作起点，提交前与 Steamworks
+  内容调查的现行版本核对。
+- 位于项目文件夹之外的商店页面和营销素材，只有在你亲自
+  把它们记录进台账时才会被涵盖。
+
+## 开发
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+## 许可证
+
+MIT。见 [LICENSE](LICENSE)。
