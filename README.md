@@ -68,6 +68,8 @@ python ../asset_ledger.py report .
 | `report [project]` | Write `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` (`--out DIR` to choose where). Files are written even when the audit fails; exit 1 if problems are found, 0 if the audit passes. `--format html` writes one self-contained `ASSET_LEDGER_REPORT.html` (audit, entry list, and AI disclosure summary; no external resources) instead of the three Markdown files. |
 | `merge OTHER_LEDGER` | Merge another ledger into this project's: new paths are added, identical entries skipped, and same-path conflicts are reported with the existing entry kept (exit 1 if any conflict). `--dry-run` reports without writing; `--json` for machine-readable output. |
 | `diff OTHER_LEDGER` | Compare another ledger against this project's without writing: entries only in the other ledger, only in this one, and field-by-field changes. Exit 0 when identical, 1 when different; `--json` for machine-readable output. |
+| `remove <path>...` | Remove recorded entries by path or glob (exact match, else case-insensitive). Paths not in the ledger are warned about (exit 1), but recorded ones are still removed. `--dry-run` reports without writing. |
+| `update <path>` | Change fields of a recorded entry: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. Only the options given change; an empty string (`''`) clears a text field. `--dry-run` reports without writing. |
 | `stats [project]` | Show ledger statistics: entry count, distribution by origin/kind/tool/license, AI share, human-edited share, and file coverage. Informational only (exit 0 even when coverage is incomplete); `--json` for machine-readable output, `--exclude PATTERN` as in `scan`. |
 
 `--help` works on every command; `--version` prints the version.
@@ -128,7 +130,7 @@ not legal advice.
 
 An optional editor wrapper lives in
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/). It adds an
-**Asset Ledger** bottom panel with **Add**, **Scan**, **Report**, and **HTML Report** controls and shows
+**Asset Ledger** bottom panel with **Add**, **Scan**, **Report**, **HTML Report**, and **Stats** controls and shows
 the CLI output and exit code in the panel. The command-line tool above
 remains the canonical interface; the plugin only calls it.
 
@@ -154,6 +156,9 @@ To try it in a Godot 4 project:
    root. **HTML Report** generates a single self-contained
    `ASSET_LEDGER_REPORT.html` in the project root instead, shows its path
    in the panel, and enables **Open HTML** to open it in your browser.
+   **Stats** shows the ledger statistics (entry counts,
+   origin/kind/tool/license breakdown, AI share, and file coverage) in
+   the panel output.
 
 Python 3.9+ must be installed. This is a prototype: commands run through
 `OS.execute`, so the editor waits until the CLI finishes. Create and edit

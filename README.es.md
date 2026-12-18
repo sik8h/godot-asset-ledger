@@ -73,6 +73,8 @@ python ../asset_ledger.py report .
 | `report [project]` | Escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` (`--out DIR` para elegir dónde). Los archivos se escriben aunque la auditoría falle; código de salida 1 si hay problemas, 0 si pasa. Con `--format html` escribe un único archivo autocontenido `ASSET_LEDGER_REPORT.html` (auditoría, lista de entradas y resumen de divulgación de IA; sin recursos externos) en lugar de los tres archivos Markdown. |
 | `merge OTRO_REGISTRO` | Fusiona otro registro en el de este proyecto: las rutas nuevas se añaden, las entradas idénticas se omiten y los conflictos de la misma ruta se informan conservando la entrada existente (código de salida 1 si hay algún conflicto). `--dry-run` informa sin escribir; `--json` para salida legible por máquina. |
 | `diff OTRO_REGISTRO` | Compara otro registro con el de este proyecto sin escribir: entradas solo en el otro, solo en este y cambios campo a campo. Código de salida 0 si son idénticos, 1 si difieren; `--json` para salida legible por máquina. |
+| `remove <ruta>...` | Elimina entradas registradas por ruta o glob (coincidencia exacta o, en su defecto, sin distinguir mayúsculas). Las rutas que no están en el registro generan un aviso (código de salida 1), pero las registradas se eliminan igualmente. `--dry-run` informa sin escribir. |
+| `update <ruta>` | Cambia campos de una entrada registrada: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. Solo cambian las opciones indicadas; una cadena vacía (`''`) limpia un campo de texto. `--dry-run` informa sin escribir. |
 | `stats [project]` | Muestra estadísticas del registro: número de entradas, distribución por origen/tipo/herramienta/licencia, proporción de IA, proporción editada por humanos y cobertura de archivos. Solo informativo (código 0 aunque la cobertura sea incompleta); `--json` para salida legible por máquina, `--exclude PATRÓN` como en `scan`. |
 
 `--help` funciona en cada comando; `--version` muestra la versión.
@@ -139,7 +141,7 @@ edita el borrador tú mismo. Esta herramienta no es asesoramiento legal.
 
 Un envoltorio opcional para el editor vive en
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/). Añade un
-panel inferior **Asset Ledger** con controles **Add**, **Scan**, **Report** y **HTML Report**, y
+panel inferior **Asset Ledger** con controles **Add**, **Scan**, **Report**, **HTML Report** y **Stats**, y
 muestra la salida y el código de salida de la CLI en el panel. La
 herramienta de línea de comandos anterior sigue siendo la interfaz
 principal; el complemento solo la llama.
@@ -168,7 +170,10 @@ Para probarlo en un proyecto de Godot 4:
    raíz del proyecto. **HTML Report** genera en su lugar un único
    archivo autocontenido `ASSET_LEDGER_REPORT.html` en la raíz del
    proyecto, muestra su ruta en el panel y activa **Open HTML** para
-   abrirlo en el navegador.
+   abrirlo en el navegador. **Stats** muestra las estadísticas del
+   registro (número de entradas, distribución por origen/tipo/herramienta/
+   licencia, proporción de IA y cobertura de archivos) en la salida del
+   panel.
 
 Debe estar instalado Python 3.9+. Es un prototipo: los comandos se
 ejecutan mediante `OS.execute`, así que el editor espera hasta que la

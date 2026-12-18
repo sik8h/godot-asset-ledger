@@ -66,6 +66,8 @@ python ../asset_ledger.py report .
 | `report [project]` | 写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`（`--out 目录` 指定位置）。即使审计发现问题也会写出文件；有问题退出码为 1，通过为 0。指定 `--format html` 时，改为写出单个自包含文件 `ASSET_LEDGER_REPORT.html`（审计结果、条目列表和 AI 披露摘要；无外部资源），而不是三个 Markdown 文件。 |
 | `merge 其他台账` | 将另一个台账合并到本项目台账：新增路径会被添加，相同条目会被跳过，同一路径的冲突会被报告并保留现有条目（有冲突时退出码为 1）。`--dry-run` 只报告不写入；`--json` 输出机器可读结果。 |
 | `diff 其他台账` | 不写入地将另一个台账与本项目台账比较：显示仅在对方、仅在本方以及逐字段的变更。相同时退出码为 0，不同为 1；`--json` 输出机器可读结果。 |
+| `remove <路径>...` | 按路径或 glob 删除已记录条目（优先精确匹配，否则不区分大小写）。台账中没有的路径会警告并使退出码为 1，但已记录的条目仍会被删除。`--dry-run` 只报告不写入。 |
+| `update <路径>` | 修改已记录条目的字段：`--new-path`、`--kind`、`--origin`、`--tool`、`--model`、`--license`、`--credit`、`--source-url`、`--human-edited`/`--no-human-edited`、`--notes`。只有给出的选项会改变；空字符串（`''`）可清空文本字段。`--dry-run` 只报告不写入。 |
 | `stats [project]` | 显示台账统计：条目数、按来源/种类/工具/许可证的分布、AI 占比、人工编辑占比和文件覆盖率。仅供参考（覆盖不全也退出码 0）；`--json` 输出机器可读结果，`--exclude 模式` 与 `scan` 相同。 |
 
 每个命令都支持 `--help`；`--version` 显示版本。
@@ -125,7 +127,7 @@ Steam 的规则会变化。提交前务必查阅 Steamworks 内容调查的现�
 
 一个可选的编辑器包装位于
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/)。它添加一个
-**Asset Ledger** 底部面板，带 **Add**、**Scan**、**Report** 和 **HTML Report** 控件，并在面板中
+**Asset Ledger** 底部面板，带 **Add**、**Scan**、**Report**、**HTML Report** 和 **Stats** 控件，并在面板中
 显示 CLI 的输出和退出码。上面的命令行工具仍是正式接口；插件只是
 调用它。
 
@@ -145,7 +147,9 @@ Steam 的规则会变化。提交前务必查阅 Steamworks 内容调查的现�
 6. 点击 **Scan** 审计项目，或点击 **Report** 在项目根目录生成
    `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`。**HTML Report**
    则在项目根目录生成单个自包含文件 `ASSET_LEDGER_REPORT.html`，在面板中
-   显示其路径，并启用 **Open HTML** 以便在浏览器中打开。
+   显示其路径，并启用 **Open HTML** 以便在浏览器中打开。**Stats** 在面板
+   输出中显示台账统计（条目数、按来源/种类/工具/许可证的分布、AI 占比和
+   文件覆盖率）。
 
 需要安装 Python 3.9+。这是原型：命令通过 `OS.execute` 运行，编辑器会
 等到 CLI 结束。台账的创建和编辑暂时请用 CLI（`init`、`export-csv`，以及面板未

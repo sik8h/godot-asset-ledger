@@ -17,6 +17,7 @@ var _scan_button: Button
 var _report_button: Button
 var _html_report_button: Button
 var _open_html_button: Button
+var _stats_button: Button
 var _last_html_report_path := ""
 var _path_edit: LineEdit
 var _origin_option: OptionButton
@@ -117,6 +118,11 @@ func _enter_tree() -> void:
 	_open_html_button.disabled = true
 	actions_row.add_child(_open_html_button)
 
+	_stats_button = Button.new()
+	_stats_button.text = "Stats"
+	_stats_button.tooltip_text = "Show ledger statistics: entry counts, origin/kind/tool/license breakdown, AI share, and file coverage."
+	actions_row.add_child(_stats_button)
+
 	_status_label = Label.new()
 	_status_label.text = "Ready. The CLI remains the canonical interface; this panel is a prototype wrapper."
 	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -135,6 +141,7 @@ func _enter_tree() -> void:
 	_report_button.pressed.connect(_on_report_pressed)
 	_html_report_button.pressed.connect(_on_html_report_pressed)
 	_open_html_button.pressed.connect(_on_open_html_pressed)
+	_stats_button.pressed.connect(_on_stats_pressed)
 	_add_button.pressed.connect(_on_add_pressed)
 	_path_edit.text_submitted.connect(_on_add_submitted)
 	_license_edit.text_submitted.connect(_on_add_submitted)
@@ -188,6 +195,10 @@ func _on_open_html_pressed() -> void:
 		_append_output("ERROR: OS.shell_open failed with error %d for %s\n" % [error, _last_html_report_path])
 	else:
 		_status_label.text = "Opened %s" % _last_html_report_path
+
+
+func _on_stats_pressed() -> void:
+	_run_command("stats")
 
 
 func _on_add_submitted(_new_text: String) -> void:
@@ -315,6 +326,7 @@ func _set_buttons_disabled(disabled: bool) -> void:
 	_scan_button.disabled = disabled
 	_report_button.disabled = disabled
 	_html_report_button.disabled = disabled
+	_stats_button.disabled = disabled
 	_add_button.disabled = disabled
 
 

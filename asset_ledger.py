@@ -29,7 +29,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
 
@@ -1401,6 +1401,152 @@ def cmd_diff(args) -> int:
     return 1 if differs else 0
 
 
+def _find_entries(entries, wanted: str) -> list:
+    """Entries recorded under ``wanted`` (already validated).
+
+    Exact path matches win. With none, fall back to case-insensitive
+    matching, the Windows rule used elsewhere in this tool: a ledger
+    written as ``ASSETS/crate.glb`` refers to ``assets/Crate.GLB``.
+    Duplicate entries under one path all match.
+    """
+    exact = [e for e in entries if e["path"] == wanted]
+    if exact:
+        return exact
+    folded = wanted.casefold()
+    return [e for e in entries if e["path"].casefold() == folded]
+
+
+def cmd_remove(args) -> int:
+    """Remove ledger entries by path.
+
+    Exit codes: 0 = every named path was recorded (and removed, or
+    would be with --dry-run); 1 = some named paths are not in the
+    ledger (warned about; the recorded ones are still removed);
+    2 = error (invalid path, unreadable ledger), nothing written.
+    """
+    # Validate every path before touching the ledger.
+    wanted_paths = []
+    seen = set()
+    for raw in args.paths:
+        normalized = validate_entry_path(raw)
+        if normalized.casefold() not in seen:
+            seen.add(normalized.casefold())
+            wanted_paths.append(normalized)
+    project = resolve_project(args.project)
+    path = ledger_path(project, args.ledger)
+    ledger = load_ledger(path)
+    entries = ledger["entries"]
+    removed, missing = [], []
+    for wanted in wanted_paths:
+        matched = _find_entries(entries, wanted)
+        if not matched:
+            missing.append(wanted)
+            print(f"warning: not in ledger, nothing removed: {wanted}",
+                  file=sys.stderr)
+            continue
+        for entry in matched:
+            entries.remove(entry)
+            removed.append(entry["path"])
+    verb = "would remove" if args.dry_run else "removed"
+    for removed_path in removed:
+        print(f"{verb} {removed_path}")
+    if removed and not args.dry_run:
+        save_ledger(path, ledger)
+    suffix = " (dry run, ledger unchanged)" if args.dry_run else ""
+    print(f"{verb} {_entry_count(len(removed))}, "
+          f"{len(missing)} not found; ledger "
+          f"{'would have ' if args.dry_run else 'has '}"
+          f"{_entry_count(len(entries))}{suffix}")
+    return 1 if missing else 0
+
+
+# Fields `update` can set, in display order: (option dest, entry field).
+_UPDATE_FIELDS = (
+    ("new_path", "path"), ("kind", "kind"), ("origin", "origin"),
+    ("tool", "tool"), ("model", "model"), ("license", "license"),
+    ("credit", "credit"), ("source_url", "source_url"),
+    ("human_edited", "human_edited"), ("notes", "notes"),
+)
+
+
+def cmd_update(args) -> int:
+    """Update fields of the ledger entry (or entries) at one path.
+
+    Only options actually given are changed; an empty string clears a
+    text field. Validation matches `add`: kind/origin must be known
+    values and a renamed path must stay inside the project.
+    Exit codes: 0 = updated (or already set, or would update with
+    --dry-run); 1 = path not in the ledger, nothing written;
+    2 = error (no field option, invalid value, rename collision),
+    nothing written.
+    """
+    changes = {}
+    for dest, field in _UPDATE_FIELDS:
+        value = getattr(args, dest)
+        if value is not None:
+            changes[field] = value
+    if not changes:
+        raise LedgerError(
+            "nothing to update: give at least one field option "
+            "(--license, --origin, --tool, --model, --credit, "
+            "--source-url, --kind, --human-edited/--no-human-edited, "
+            "--notes, --new-path)"
+        )
+    if "path" in changes:
+        changes["path"] = validate_entry_path(changes["path"])
+    wanted = validate_entry_path(args.path)
+    project = resolve_project(args.project)
+    path = ledger_path(project, args.ledger)
+    ledger = load_ledger(path)
+    entries = ledger["entries"]
+    matched = _find_entries(entries, wanted)
+    if not matched:
+        print(f"warning: not in ledger, nothing updated: {wanted}",
+              file=sys.stderr)
+        return 1
+    if "path" in changes:
+        new_path = changes["path"]
+        if len(matched) > 1 and any(
+                e["path"].casefold() != new_path.casefold()
+                for e in matched):
+            raise LedgerError(
+                f"cannot rename {_entry_count(len(matched))} recorded "
+                f"under {wanted!r} to one path {new_path!r}; remove "
+                f"the duplicates first"
+            )
+        matched_ids = {id(e) for e in matched}
+        for entry in entries:
+            if id(entry) not in matched_ids and \
+                    entry["path"].casefold() == new_path.casefold():
+                raise LedgerError(
+                    f"cannot rename {wanted!r} to {new_path!r}: "
+                    f"{entry['path']!r} is already recorded"
+                )
+    changed = 0
+    for entry in matched:
+        diffs = []
+        for _dest, field in _UPDATE_FIELDS:
+            if field not in changes:
+                continue
+            old = entry.get(field, "" if field != "human_edited" else False)
+            if old != changes[field]:
+                diffs.append(f"{field}: {old!r} -> {changes[field]!r}")
+                entry[field] = changes[field]
+        verb = "would update" if args.dry_run else "updated"
+        if diffs:
+            changed += 1
+            print(f"{verb} {entry['path']}: {', '.join(diffs)}")
+        else:
+            print(f"no changes for {entry['path']} "
+                  f"(values already set)")
+    if changed and not args.dry_run:
+        entries.sort(key=lambda e: e["path"])
+        save_ledger(path, ledger)
+    if args.dry_run:
+        print("dry run, ledger unchanged")
+    return 0
+
+
 def cmd_scan(args) -> int:
     fmt = getattr(args, "format", "text")
     if getattr(args, "json", False):
@@ -2138,6 +2284,66 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--json", action="store_true",
                         help="print the diff as JSON")
     p_diff.set_defaults(func=cmd_diff)
+
+    p_remove = sub.add_parser(
+        "remove", help="remove ledger entries by path (paths not in "
+                       "the ledger are warned about and the exit code "
+                       "is 1; recorded ones are still removed)")
+    p_remove.add_argument("paths", nargs="+", metavar="PATH",
+                          help="recorded entry path or glob to remove "
+                               "(exact match, else case-insensitive)")
+    p_remove.add_argument("--project", default=".",
+                          help="project directory (default: current "
+                               "directory)")
+    p_remove.add_argument("--ledger", default=None,
+                          help=f"ledger file (default: "
+                               f"<project>/{LEDGER_NAME})")
+    p_remove.add_argument("--dry-run", action="store_true",
+                          help="report what would be removed without "
+                               "writing the ledger")
+    p_remove.set_defaults(func=cmd_remove)
+
+    p_update = sub.add_parser(
+        "update", help="update fields of the entry recorded at a path "
+                       "(only given options change; an empty string "
+                       "clears a text field; exit 1 if the path is "
+                       "not in the ledger)")
+    p_update.add_argument("path", metavar="PATH",
+                          help="recorded entry path or glob to update "
+                               "(exact match, else case-insensitive)")
+    p_update.add_argument("--project", default=".",
+                          help="project directory (default: current "
+                               "directory)")
+    p_update.add_argument("--ledger", default=None,
+                          help=f"ledger file (default: "
+                               f"<project>/{LEDGER_NAME})")
+    p_update.add_argument("--new-path", default=None, metavar="PATH",
+                          help="rename the entry to this path")
+    p_update.add_argument("--kind", choices=KINDS, default=None,
+                          help="asset kind")
+    p_update.add_argument("--origin", choices=ORIGINS, default=None,
+                          help="where the asset came from")
+    p_update.add_argument("--tool", default=None,
+                          help="generation tool, if AI ('' clears)")
+    p_update.add_argument("--model", default=None,
+                          help="generation model, if AI ('' clears)")
+    p_update.add_argument("--license", default=None,
+                          help="license name ('' clears)")
+    p_update.add_argument("--credit", default=None,
+                          help="credit line ('' clears)")
+    p_update.add_argument("--source-url", default=None,
+                          help="where it came from ('' clears)")
+    p_update.add_argument("--human-edited",
+                          action=argparse.BooleanOptionalAction,
+                          default=None,
+                          help="a human edited the asset after "
+                               "generation (--no-human-edited clears)")
+    p_update.add_argument("--notes", default=None,
+                          help="free-form notes ('' clears)")
+    p_update.add_argument("--dry-run", action="store_true",
+                          help="report what would change without "
+                               "writing the ledger")
+    p_update.set_defaults(func=cmd_update)
 
     p_stats = sub.add_parser(
         "stats", help="print ledger statistics: entry count, "

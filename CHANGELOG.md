@@ -5,6 +5,22 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-18
+
+### Added
+
+- `remove <path>...` removes recorded entries by path or glob (exact
+  match, else case-insensitive). Paths not in the ledger are warned
+  about (exit 1), but recorded ones are still removed. `--dry-run`
+  reports without writing.
+- `update <path>` changes fields of a recorded entry (`--new-path`,
+  `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`,
+  `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`).
+  Only the options given change; an empty string clears a text field.
+  `--dry-run` reports without writing.
+- The editor plugin panel gained a **Stats** button that runs the CLI
+  `stats` command and shows the output in the panel.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

@@ -1496,3 +1496,154 @@ class TestLicenseWarnings(LedgerTestCase):
                          "GPL-3.0-only")
         self.assertIsNone(al.license_suggestion(""))
         self.assertIsNone(al.license_suggestion("BSD-3-Clause"))
+
+
+class TestRemoveUpdate(LedgerTestCase):
+    def entry(self, path, **kw):
+        base = {"path": path, "kind": "texture", "origin": "ai-generated",
+                "tool": "GenTool", "model": "v1", "license": "MIT License",
+                "credit": "Me", "source_url": "https://example.com",
+                "human_edited": False, "notes": "note"}
+        base.update(kw)
+        return base
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+        path = self.project / al.LEDGER_NAME
+        path.write_text(json.dumps(
+            {"schema_version": al.SCHEMA_VERSION, "project": "x",
+             "entries": [self.entry("assets/hero.png"),
+                         self.entry("assets/old.png"),
+                         self.entry("assets/ui/**", kind="mixed")]}),
+            encoding="utf-8")
+
+    def run_cmd(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def paths(self):
+        return [e["path"] for e in self.ledger()["entries"]]
+
+    def test_remove_recorded_paths(self):
+        code, out, _err = self.run_cmd(
+            ["remove", "assets/old.png", "assets/ui/**",
+             "--project", str(self.project)])
+        self.assertEqual(code, 0)
+        self.assertIn("removed assets/old.png", out)
+        self.assertIn("removed 2 entries, 0 not found", out)
+        self.assertEqual(self.paths(), ["assets/hero.png"])
+
+    def test_remove_missing_warns_exit_1_others_still_removed(self):
+        code, out, err = self.run_cmd(
+            ["remove", "assets/old.png", "assets/nope.png",
+             "--project", str(self.project)])
+        self.assertEqual(code, 1)
+        self.assertIn("warning: not in ledger", err)
+        self.assertIn("assets/nope.png", err)
+        self.assertEqual(self.paths(), ["assets/hero.png", "assets/ui/**"])
+
+    def test_remove_dry_run_writes_nothing(self):
+        before = (self.project / al.LEDGER_NAME).read_text(
+            encoding="utf-8")
+        code, out, _err = self.run_cmd(
+            ["remove", "assets/old.png", "--dry-run",
+             "--project", str(self.project)])
+        self.assertEqual(code, 0)
+        self.assertIn("would remove assets/old.png", out)
+        self.assertIn("dry run, ledger unchanged", out)
+        self.assertEqual((self.project / al.LEDGER_NAME).read_text(
+            encoding="utf-8"), before)
+
+    def test_remove_case_insensitive_and_backslash(self):
+        code, _out, _err = self.run_cmd(
+            ["remove", "ASSETS\\HERO.PNG", "--project", str(self.project)])
+        self.assertEqual(code, 0)
+        self.assertNotIn("assets/hero.png", self.paths())
+
+    def test_remove_invalid_path_exit_2_writes_nothing(self):
+        before = (self.project / al.LEDGER_NAME).read_text(
+            encoding="utf-8")
+        code, _out, err = self.run_cmd(
+            ["remove", "assets/old.png", "../outside.png",
+             "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("error:", err)
+        self.assertEqual((self.project / al.LEDGER_NAME).read_text(
+            encoding="utf-8"), before)
+
+    def test_update_fields_and_clear_with_empty_string(self):
+        code, out, _err = self.run_cmd(
+            ["update", "assets/hero.png", "--project", str(self.project),
+             "--license", "MIT", "--origin", "ai-assisted",
+             "--tool", "", "--credit", "", "--notes", "repainted",
+             "--human-edited"])
+        self.assertEqual(code, 0)
+        self.assertIn("license: 'MIT License' -> 'MIT'", out)
+        entry = self.ledger()["entries"][0]
+        self.assertEqual(entry["license"], "MIT")
+        self.assertEqual(entry["origin"], "ai-assisted")
+        self.assertEqual(entry["tool"], "")
+        self.assertEqual(entry["credit"], "")
+        self.assertEqual(entry["notes"], "repainted")
+        self.assertTrue(entry["human_edited"])
+        # Untouched fields keep their values.
+        self.assertEqual(entry["model"], "v1")
+        self.assertEqual(entry["source_url"], "https://example.com")
+
+    def test_update_no_human_edited_and_no_change(self):
+        code, out, _err = self.run_cmd(
+            ["update", "assets/hero.png", "--project", str(self.project),
+             "--license", "MIT License", "--no-human-edited"])
+        self.assertEqual(code, 0)
+        self.assertIn("no changes for assets/hero.png", out)
+
+    def test_update_missing_path_exit_1(self):
+        code, _out, err = self.run_cmd(
+            ["update", "assets/nope.png", "--project", str(self.project),
+             "--license", "MIT"])
+        self.assertEqual(code, 1)
+        self.assertIn("warning: not in ledger", err)
+
+    def test_update_without_field_option_exit_2(self):
+        code, _out, err = self.run_cmd(
+            ["update", "assets/hero.png", "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("nothing to update", err)
+
+    def test_update_rename_and_collision(self):
+        code, out, _err = self.run_cmd(
+            ["update", "assets/hero.png", "--project", str(self.project),
+             "--new-path", "assets/hero2.png"])
+        self.assertEqual(code, 0)
+        self.assertIn("path: 'assets/hero.png' -> 'assets/hero2.png'", out)
+        self.assertIn("assets/hero2.png", self.paths())
+        code, _out, err = self.run_cmd(
+            ["update", "assets/hero2.png", "--project", str(self.project),
+             "--new-path", "ASSETS/OLD.PNG"])
+        self.assertEqual(code, 2)
+        self.assertIn("already recorded", err)
+        self.assertIn("assets/hero2.png", self.paths())
+
+    def test_update_dry_run_writes_nothing(self):
+        before = (self.project / al.LEDGER_NAME).read_text(
+            encoding="utf-8")
+        code, out, _err = self.run_cmd(
+            ["update", "assets/hero.png", "--project", str(self.project),
+             "--license", "MIT", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertIn("would update assets/hero.png", out)
+        self.assertEqual((self.project / al.LEDGER_NAME).read_text(
+            encoding="utf-8"), before)
+
+    def test_update_case_insensitive_match(self):
+        code, _out, _err = self.run_cmd(
+            ["update", "Assets/Hero.PNG", "--project", str(self.project),
+             "--kind", "other"])
+        self.assertEqual(code, 0)
+        entry = [e for e in self.ledger()["entries"]
+                 if e["path"] == "assets/hero.png"][0]
+        self.assertEqual(entry["kind"], "other")

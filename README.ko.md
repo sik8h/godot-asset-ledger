@@ -67,6 +67,8 @@ python ../asset_ledger.py report .
 | `report [project]` | `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, `AUDIT.md` 생성 (`--out 폴더`로 위치 지정). 검사에서 문제가 나와도 파일은 생성되며, 문제 있으면 종료코드 1, 통과하면 0. `--format html`을 주면 마크다운 3종 대신 감사 결과·항목 목록·AI 고지 요약을 담은 단일 파일 `ASSET_LEDGER_REPORT.html`(외부 자원 없음)을 생성합니다. |
 | `merge 다른장부` | 다른 장부를 이 프로젝트 장부에 병합합니다. 새 경로는 추가하고 동일 항목은 건너뛰며, 같은 경로의 충돌은 보고하고 기존 항목을 유지합니다(충돌 있으면 종료코드 1). `--dry-run`은 쓰지 않고 보고만, `--json`은 기계용 출력입니다. |
 | `diff 다른장부` | 쓰지 않고 다른 장부와 이 프로젝트 장부를 비교합니다. 상대에만 있는 항목, 이쪽에만 있는 항목, 필드별 변경을 표시합니다. 동일하면 종료코드 0, 다르면 1이며 `--json`은 기계용 출력입니다. |
+| `remove <경로>...` | 경로 또는 glob으로 기록 항목을 삭제합니다(정확히 일치하는 항목 우선, 없으면 대소문자 무시). 장부에 없는 경로는 경고하고 종료코드 1이 되지만, 기록된 항목은 그대로 삭제됩니다. `--dry-run`은 쓰지 않고 보고만 합니다. |
+| `update <경로>` | 기록 항목의 필드를 바꿉니다: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. 지정한 옵션만 바뀌고, 빈 문자열(`''`)을 주면 텍스트 필드가 비워집니다. `--dry-run`은 쓰지 않고 보고만 합니다. |
 | `stats [project]` | 장부 통계 표시: 항목 수, 출처·종류·도구·라이선스별 분포, AI 비율, 인간 편집 비율, 파일 커버리지. 정보용이라 커버리지가 모자라도 종료코드 0이며, `--json`은 기계용 출력, `--exclude 패턴`은 `scan`과 같습니다. |
 
 모든 명령에 `--help`가 있고, `--version`으로 버전을 봅니다.
@@ -126,7 +128,7 @@ Steam 규칙은 바뀝니다. 제출 전에 Steamworks 콘텐츠 설문의 현�
 
 선택 사항인 에디터 래퍼가
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/)에 있습니다.
-**Asset Ledger** 하단 패널에 **Add**·**Scan**·**Report**·**HTML Report** 조작을 추가하고, CLI
+**Asset Ledger** 하단 패널에 **Add**·**Scan**·**Report**·**HTML Report**·**Stats** 조작을 추가하고, CLI
 출력과 종료코드를 패널에 표시합니다. 정본 인터페이스는 위 명령줄
 도구이며, 플러그인은 그것을 호출할 뿐입니다.
 
@@ -152,6 +154,8 @@ Godot 4 프로젝트에서 시험하려면:
    생성합니다. **HTML Report**는 대신 프로젝트 루트에 단일 파일
    `ASSET_LEDGER_REPORT.html`을 생성하고 경로를 패널에 표시하며,
    **Open HTML** 버튼이 활성화돼 브라우저로 열 수 있습니다.
+   **Stats**는 장부 통계(항목 수, 출처·종류·도구·라이선스 분포, AI
+   비율, 파일 커버리지)를 패널 출력에 표시합니다.
 
 Python 3.9 이상이 설치돼 있어야 합니다. 시제품이라 `OS.execute`로
 명령을 실행하므로 CLI가 끝날 때까지 에디터가 기다립니다. 장부 생성과
