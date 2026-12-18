@@ -67,7 +67,7 @@ python ../asset_ledger.py report .
 | `add <ファイル\|フォルダ\|glob>...` | アセットを記録。フォルダを指定すると中のアセットファイルをすべて追加し、`--as-glob` を付けると `フォルダ/**` の1件として記録します。重複はスキップされます。`--from-csv ファイル` は `export-csv` で書き出した CSV の行を取り込みます（空欄は他の `add` オプションで補完）。`--from-attribution ファイル` は、既存の `ATTRIBUTION.md` などの Markdown 表（`File|Source|Author|License` とその一般的な変形）から記録を取り込みます。重複はスキップされ、解釈できない行は行番号で報告されて終了コード 1 になります。 |
 | `export-csv [project]` | 台帳を表計算ソフト編集用の CSV に書き出し（`--out ファイル`、既定 `asset-ledger.csv`、`-` で標準出力）。`add --from-csv` で再取り込みできます。 |
 | `scan [project]` | プロジェクトと台帳を照合して監査。問題があれば終了コード 1。`--json` で機械可読な出力、`--exclude パターン`（繰り返し可）で追加の除外。 |
-| `report [project]` | `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し（`--out フォルダ` で出力先を指定）。監査で問題が見つかってもファイルは書き出され、問題があれば終了コード 1、合格すれば 0。 |
+| `report [project]` | `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し（`--out フォルダ` で出力先を指定）。監査で問題が見つかってもファイルは書き出され、問題があれば終了コード 1、合格すれば 0。`--format html` を指定すると、Markdown 3 ファイルの代わりに、監査結果・項目一覧・AI 開示の要約を含む単一ファイル `ASSET_LEDGER_REPORT.html`（外部リソースなし）を書き出します。 |
 
 すべてのコマンドで `--help` が使え、`--version` でバージョンを表示します。
 
@@ -130,8 +130,8 @@ Steam のルールは変わります。提出前に Steamworks コンテンツ�
 
 任意のエディタラッパーが
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/) にあります。
-**Asset Ledger** という下部パネルが追加され、**Scan** と **Report**
-ボタンで CLI を実行し、その出力と終了コードをパネルに表示します。
+**Asset Ledger** という下部パネルが追加され、**Add**、**Scan**、
+**Report** の操作で CLI を実行し、その出力と終了コードをパネルに表示します。
 上記のコマンドラインツールが正式なインターフェースであり、
 プラグインはそれを呼び出すだけです。
 
@@ -150,14 +150,18 @@ Godot 4 プロジェクトで試すには:
    空欄にすると `asset_ledger.py` を自動検出し、`res://` パスや
    絶対パスを入力することもできます。どちらの値もエディタ設定に
    保存されます。
-5. **Scan** でプロジェクトを監査するか、**Report** で
+5. アセットを記録するには、プロジェクト相対パス、フォルダ、または
+   glob（`res://` 接頭辞も可）を入力し、**Origin** を選び、
+   **License** を入力して **Add** をクリックします（Path または
+   License 欄で Enter を押しても可）。結果はパネルの出力に表示されます。
+6. **Scan** でプロジェクトを監査するか、**Report** で
    `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を
    プロジェクトルートに生成します。
 
 Python 3.9+ がインストールされている必要があります。これは試作品です。
 コマンドは `OS.execute` で実行されるため、CLI が終わるまでエディタは
-待ちます。台帳の作成と編集は当面 CLI（`init`、`add`、`export-csv`）で
-行ってください。
+待ちます。台帳の作成と編集は当面 CLI（`init`、`export-csv`、パネルにない
+`--tool`/`--model` などの `add` オプション）で行ってください。
 
 ## よくある質問
 
@@ -184,7 +188,7 @@ Steamworks の現行ドキュメントを確認し、必要に応じて弁護士
 中核は、エディタの外からプロジェクトフォルダを読む独立した
 コマンドラインプログラムです。任意の試作品エディタラッパーが
 `addons/godot_asset_ledger/` に含まれており、下部パネルから CLI の
-`scan` と `report` コマンドを実行するだけです。
+`add`、`scan`、`report` コマンドを実行するだけです。
 
 **既存プロジェクトにはどう導入しますか？**
 `init` を実行し、次に `scan` を実行してください。記録のない

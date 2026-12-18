@@ -70,7 +70,7 @@ python ../asset_ledger.py report .
 | `add <archivo\|carpeta\|glob>...` | Registra recursos. Una carpeta añade todos los archivos de recursos que contiene; `--as-glob` la registra como una sola entrada `carpeta/**`. Los duplicados se omiten. `--from-csv ARCHIVO` importa filas de un CSV escrito por `export-csv` (las celdas vacías se completan con las demás opciones de `add`). `--from-attribution ARCHIVO` importa registros desde una tabla Markdown existente, como un `ATTRIBUTION.md` (`File|Source|Author|License` y variantes habituales); los duplicados se omiten y las filas que no se pueden interpretar se informan por número de línea, con código de salida 1. |
 | `export-csv [project]` | Exporta el registro a CSV para editarlo en una hoja de cálculo (`--out ARCHIVO`, por defecto `asset-ledger.csv`; `-` para la salida estándar). Se reimporta con `add --from-csv`. |
 | `scan [project]` | Audita el proyecto contra el registro. Código de salida 1 si encuentra problemas. `--json` para salida legible por máquina, `--exclude PATRÓN` (repetible) para exclusiones extra. |
-| `report [project]` | Escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` (`--out DIR` para elegir dónde). Los archivos se escriben aunque la auditoría falle; código de salida 1 si hay problemas, 0 si pasa. |
+| `report [project]` | Escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` (`--out DIR` para elegir dónde). Los archivos se escriben aunque la auditoría falle; código de salida 1 si hay problemas, 0 si pasa. Con `--format html` escribe un único archivo autocontenido `ASSET_LEDGER_REPORT.html` (auditoría, lista de entradas y resumen de divulgación de IA; sin recursos externos) en lugar de los tres archivos Markdown. |
 
 `--help` funciona en cada comando; `--version` muestra la versión.
 
@@ -136,7 +136,8 @@ edita el borrador tú mismo. Esta herramienta no es asesoramiento legal.
 
 Un envoltorio opcional para el editor vive en
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/). Añade un
-panel inferior **Asset Ledger** con botones **Scan** y **Report**, y
+panel inferior **Asset Ledger** con controles **Add**, **Scan** y
+**Report**, y
 muestra la salida y el código de salida de la CLI en el panel. La
 herramienta de línea de comandos anterior sigue siendo la interfaz
 principal; el complemento solo la llama.
@@ -156,14 +157,19 @@ Para probarlo en un proyecto de Godot 4:
    detectar `asset_ledger.py` automáticamente, o escribe su ruta
    `res://` o absoluta. Ambos valores se guardan en los ajustes del
    editor.
-5. Haz clic en **Scan** para auditar el proyecto, o en **Report** para
+5. Para registrar un recurso, escribe su ruta relativa al proyecto,
+   carpeta o glob (se acepta el prefijo `res://`), elige un **Origin**,
+   escribe una **License** y haz clic en **Add** (o pulsa Enter en el
+   campo Path o License). El resultado aparece en la salida del panel.
+6. Haz clic en **Scan** para auditar el proyecto, o en **Report** para
    generar `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` en la
    raíz del proyecto.
 
 Debe estar instalado Python 3.9+. Es un prototipo: los comandos se
 ejecutan mediante `OS.execute`, así que el editor espera hasta que la
 CLI termina. Por ahora crea y edita el registro con la CLI (`init`,
-`add`, `export-csv`).
+`export-csv` y las opciones de `add` que el panel no expone, como
+`--tool`/`--model`).
 
 ## Preguntas frecuentes
 
@@ -190,7 +196,7 @@ herramienta) sigue siendo tu trabajo.
 El núcleo es un programa de línea de comandos independiente que lee la
 carpeta de tu proyecto desde fuera del editor. Se incluye un envoltorio
 opcional en prototipo para el editor en
-`addons/godot_asset_ledger/`; solo ejecuta los comandos `scan` y
+`addons/godot_asset_ledger/`; solo ejecuta los comandos `add`, `scan` y
 `report` de la CLI desde un panel inferior.
 
 **¿Cómo lo adopto en un proyecto existente?**

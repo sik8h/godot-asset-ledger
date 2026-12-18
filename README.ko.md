@@ -64,7 +64,7 @@ python ../asset_ledger.py report .
 | `add <파일\|폴더\|glob>...` | 에셋 기록. 폴더는 안의 에셋 파일을 전부 추가하고, `--as-glob`을 주면 `폴더/**` 한 줄로 기록합니다. 중복은 건너뜁니다. `--from-csv 파일`은 `export-csv`로 뽑은 CSV 행을 가져옵니다(빈 칸은 다른 `add` 옵션으로 채움). `--from-attribution 파일`은 기존 마크다운 크레딧 표(ATTRIBUTION.md 형식)에서 행을 가져옵니다. |
 | `export-csv [project]` | 장부를 스프레드시트 편집용 CSV로 내보내기 (`--out 파일`, 기본 `asset-ledger.csv`, `-`는 표준출력). `add --from-csv`로 다시 가져옵니다. 파일 맨 앞에 UTF-8 BOM이 붙어 있어 엑셀에서 한글 등 비ASCII 문자가 깨지지 않으며, `add --from-csv`는 BOM이 있어도 없어도 읽습니다. |
 | `scan [project]` | 장부와 프로젝트 대조 검사. 문제 있으면 종료코드 1. `--json` 기계용 출력, `--exclude 패턴`(반복 가능) 추가 제외. |
-| `report [project]` | `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, `AUDIT.md` 생성 (`--out 폴더`로 위치 지정). 검사에서 문제가 나와도 파일은 생성되며, 문제 있으면 종료코드 1, 통과하면 0. |
+| `report [project]` | `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, `AUDIT.md` 생성 (`--out 폴더`로 위치 지정). 검사에서 문제가 나와도 파일은 생성되며, 문제 있으면 종료코드 1, 통과하면 0. `--format html`을 주면 마크다운 3종 대신 감사 결과·항목 목록·AI 고지 요약을 담은 단일 파일 `ASSET_LEDGER_REPORT.html`(외부 자원 없음)을 생성합니다. |
 
 모든 명령에 `--help`가 있고, `--version`으로 버전을 봅니다.
 
@@ -123,7 +123,7 @@ Steam 규칙은 바뀝니다. 제출 전에 Steamworks 콘텐츠 설문의 현�
 
 선택 사항인 에디터 래퍼가
 [`addons/godot_asset_ledger/`](addons/godot_asset_ledger/)에 있습니다.
-**Asset Ledger** 하단 패널에 **Scan**·**Report** 버튼을 추가하고, CLI
+**Asset Ledger** 하단 패널에 **Add**·**Scan**·**Report** 조작을 추가하고, CLI
 출력과 종료코드를 패널에 표시합니다. 정본 인터페이스는 위 명령줄
 도구이며, 플러그인은 그것을 호출할 뿐입니다.
 
@@ -140,13 +140,18 @@ Godot 4 프로젝트에서 시험하려면:
    비우면 `asset_ledger.py`를 자동으로 찾고, `res://` 경로 또는
    절대 경로를 직접 넣을 수도 있습니다. 두 값은 에디터 설정에
    저장됩니다.
-5. **Scan**을 눌러 프로젝트를 검사하거나, **Report**를 눌러 프로젝트
+5. 에셋을 기록하려면 프로젝트 상대 경로·폴더·glob(`res://` 접두사도
+   가능)을 넣고 **Origin**을 고른 뒤 **License**를 입력하고 **Add**를
+   누릅니다(Path나 License 칸에서 Enter를 눌러도 됩니다). 결과는 패널
+   출력에 표시됩니다.
+6. **Scan**을 눌러 프로젝트를 검사하거나, **Report**를 눌러 프로젝트
    루트에 `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, `AUDIT.md`를
    생성합니다.
 
 Python 3.9 이상이 설치돼 있어야 합니다. 시제품이라 `OS.execute`로
 명령을 실행하므로 CLI가 끝날 때까지 에디터가 기다립니다. 장부 생성과
-편집은 당분간 CLI(`init`, `add`, `export-csv`)로 하세요.
+편집은 당분간 CLI(`init`, `export-csv`, 패널에 없는 `--tool`·`--model`
+같은 `add` 옵션)로 하세요.
 
 ## 자주 묻는 질문
 
@@ -170,7 +175,7 @@ Steam 규칙이나 라이선스를 대신 해석하지 않으며, 특정 에셋�
 핵심 도구는 에디터 밖에서 프로젝트 폴더를 읽는 독립 명령줄
 프로그램입니다. 선택 사항인 시제품 에디터 래퍼가
 `addons/godot_asset_ledger/`에 들어 있으며, 하단 패널에서 CLI의
-`scan`·`report` 명령만 실행합니다.
+`add`·`scan`·`report` 명령을 실행합니다.
 
 **기존 프로젝트에는 어떻게 도입하나요?**
 `init` 후 `scan`을 실행하면 기록 없는 에셋 파일이 전부 나열되어, 남은

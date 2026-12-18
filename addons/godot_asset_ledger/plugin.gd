@@ -15,6 +15,10 @@ var _python_edit: LineEdit
 var _script_edit: LineEdit
 var _scan_button: Button
 var _report_button: Button
+var _path_edit: LineEdit
+var _origin_option: OptionButton
+var _license_edit: LineEdit
+var _add_button: Button
 var _status_label: Label
 var _output: RichTextLabel
 
@@ -47,6 +51,45 @@ func _enter_tree() -> void:
 	_script_edit.tooltip_text = "Optional res:// or absolute path to asset_ledger.py. Leave empty to auto-detect it."
 	settings_row.add_child(_script_edit)
 
+	var add_row := HBoxContainer.new()
+	_panel.add_child(add_row)
+
+	var path_label := Label.new()
+	path_label.text = "Path:"
+	add_row.add_child(path_label)
+
+	_path_edit = LineEdit.new()
+	_path_edit.placeholder_text = "assets/textures/hero.png or assets/ui/**"
+	_path_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_path_edit.tooltip_text = "Project-relative file, folder, or glob to record. A res:// prefix is accepted and stripped."
+	add_row.add_child(_path_edit)
+
+	var origin_label := Label.new()
+	origin_label.text = "Origin:"
+	add_row.add_child(origin_label)
+
+	_origin_option = OptionButton.new()
+	for origin in ["ai-generated", "ai-assisted", "self-made", "third-party"]:
+		_origin_option.add_item(origin)
+	_origin_option.selected = 2
+	_origin_option.tooltip_text = "Where the asset came from."
+	add_row.add_child(_origin_option)
+
+	var license_label := Label.new()
+	license_label.text = "License:"
+	add_row.add_child(license_label)
+
+	_license_edit = LineEdit.new()
+	_license_edit.placeholder_text = "CC-BY 4.0"
+	_license_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_license_edit.tooltip_text = "License name recorded for the asset. Scan flags entries with an empty license."
+	add_row.add_child(_license_edit)
+
+	_add_button = Button.new()
+	_add_button.text = "Add"
+	_add_button.tooltip_text = "Record the path in asset-ledger.json with the chosen origin and license."
+	add_row.add_child(_add_button)
+
 	var actions_row := HBoxContainer.new()
 	_panel.add_child(actions_row)
 
@@ -76,6 +119,9 @@ func _enter_tree() -> void:
 	_load_settings()
 	_scan_button.pressed.connect(_on_scan_pressed)
 	_report_button.pressed.connect(_on_report_pressed)
+	_add_button.pressed.connect(_on_add_pressed)
+	_path_edit.text_submitted.connect(_on_add_submitted)
+	_license_edit.text_submitted.connect(_on_add_submitted)
 	_python_edit.text_submitted.connect(_on_setting_submitted)
 	_script_edit.text_submitted.connect(_on_setting_submitted)
 	_python_edit.focus_exited.connect(_save_settings)
@@ -100,11 +146,35 @@ func _on_report_pressed() -> void:
 	_run_command("report")
 
 
+func _on_add_submitted(_new_text: String) -> void:
+	_on_add_pressed()
+
+
+func _on_add_pressed() -> void:
+	var target := _path_edit.text.strip_edges()
+	if target.begins_with("res://"):
+		target = target.trim_prefix("res://")
+	if target.is_empty():
+		_status_label.text = "Enter a path to record first."
+		_append_output("ERROR: path is empty; nothing was recorded.\n")
+		return
+	var origin := _origin_option.get_item_text(_origin_option.selected)
+	var extra := PackedStringArray([
+		target,
+		"--project", ProjectSettings.globalize_path("res://"),
+		"--origin", origin,
+	])
+	var license_name := _license_edit.text.strip_edges()
+	if not license_name.is_empty():
+		extra.append_array(PackedStringArray(["--license", license_name]))
+	_run_command("add", extra)
+
+
 func _on_setting_submitted(_new_text: String) -> void:
 	_save_settings()
 
 
-func _run_command(command: String) -> void:
+func _run_command(command: String, extra_arguments := PackedStringArray()) -> void:
 	_save_settings()
 
 	var script_path := _resolve_script_path()
@@ -122,8 +192,11 @@ func _run_command(command: String) -> void:
 	if python_path.is_empty():
 		python_path = _default_python_path()
 
-	var project_path := ProjectSettings.globalize_path("res://")
-	var arguments := PackedStringArray([script_path, command, project_path])
+	var arguments := PackedStringArray([script_path, command])
+	if extra_arguments.is_empty():
+		arguments.append(ProjectSettings.globalize_path("res://"))
+	else:
+		arguments.append_array(extra_arguments)
 	var command_line := "%s %s" % [python_path, " ".join(arguments)]
 
 	_set_buttons_disabled(true)
@@ -196,6 +269,7 @@ func _save_settings() -> void:
 func _set_buttons_disabled(disabled: bool) -> void:
 	_scan_button.disabled = disabled
 	_report_button.disabled = disabled
+	_add_button.disabled = disabled
 
 
 func _append_output(text: String) -> void:

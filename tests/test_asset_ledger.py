@@ -923,6 +923,125 @@ class TestWindowsFixes(LedgerTestCase):
         self.assertIn("🎮게임", raw.getvalue().decode("utf-8"))
 
 
+class TestHtmlReport(LedgerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.write_asset("assets/hero.png")
+        self.write_asset("assets/theme.ogg")
+        al.main(["add", "assets/hero.png", "--project", str(self.project),
+                 "--origin", "ai-generated", "--tool", "GenTool",
+                 "--model", "v1", "--license", "Commercial",
+                 "--human-edited",
+                 "--source-url", "https://example.com/hero?a=1&b=2"])
+        al.main(["add", "assets/theme.ogg", "--project", str(self.project),
+                 "--origin", "third-party", "--license", "CC-BY 4.0",
+                 "--credit", "Music by Example"])
+
+    def html_text(self):
+        return (self.project / al.HTML_REPORT_NAME).read_text(
+            encoding="utf-8")
+
+    def test_html_single_file_with_all_sections(self):
+        code = al.main(["report", str(self.project), "--format", "html"])
+        self.assertEqual(code, 0)
+        text = self.html_text()
+        self.assertTrue(text.startswith("<!DOCTYPE html>"))
+        for needle in ("Not legal advice", "Audit result", "PASS",
+                       "AI disclosure summary", "GenTool",
+                       "Ledger entries: 2", "assets/hero.png",
+                       "Music by Example", "CC-BY 4.0",
+                       "prefers-color-scheme: dark"):
+            self.assertIn(needle, text)
+        # Markdown outputs are not written in html mode.
+        for name in ("STEAM_AI_DISCLOSURE.md", "CREDITS.md", "AUDIT.md"):
+            self.assertFalse((self.project / name).exists(), name)
+
+    def test_html_no_external_resources_or_scripts(self):
+        al.main(["report", str(self.project), "--format", "html"])
+        text = self.html_text()
+        self.assertNotIn("<script", text)
+        self.assertNotIn("<link", text)
+        self.assertNotIn("<img", text)
+        self.assertNotIn("src=", text)
+        self.assertIn("<style>", text)
+
+    def test_html_escapes_ledger_values(self):
+        data = self.ledger()
+        data["project"] = '<script>alert("x")</script>'
+        data["entries"][0]["notes"] = '<img src=x onerror="pwn"> & "q"'
+        data["entries"][0]["license"] = "<b>Bold</b>"
+        data["entries"][0]["source_url"] = "javascript:alert(1)"
+        (self.project / al.LEDGER_NAME).write_text(
+            json.dumps(data), encoding="utf-8")
+        self.assertEqual(
+            al.main(["report", str(self.project), "--format", "html"]), 0)
+        text = self.html_text()
+        self.assertNotIn("<script>alert", text)
+        self.assertIn("&lt;script&gt;", text)
+        self.assertNotIn("<img src=x", text)
+        self.assertIn("&lt;img", text)
+        self.assertNotIn("<b>Bold</b>", text)
+        # Non-http(s) source URLs are plain text, never a link target.
+        self.assertNotIn('href="javascript:', text)
+        self.assertIn("javascript:alert(1)", text)
+
+    def test_html_http_source_url_linked_and_escaped(self):
+        al.main(["report", str(self.project), "--format", "html"])
+        text = self.html_text()
+        self.assertIn(
+            'href="https://example.com/hero?a=1&amp;b=2"', text)
+
+    def test_html_fail_writes_file_and_exits_1(self):
+        self.write_asset("assets/unrecorded.png")
+        code = al.main(["report", str(self.project), "--format", "html"])
+        self.assertEqual(code, 1)
+        text = self.html_text()
+        self.assertIn("FAIL", text)
+        self.assertIn("assets/unrecorded.png", text)
+
+    def test_html_no_ai_entries(self):
+        data = self.ledger()
+        data["entries"] = [e for e in data["entries"]
+                           if e["origin"] not in al.AI_ORIGINS]
+        (self.project / al.LEDGER_NAME).write_text(
+            json.dumps(data), encoding="utf-8")
+        (self.project / "assets/hero.png").unlink()
+        self.assertEqual(
+            al.main(["report", str(self.project), "--format", "html"]), 0)
+        self.assertIn("No AI-generated or AI-assisted assets",
+                      self.html_text())
+
+    def test_default_format_still_markdown(self):
+        self.assertEqual(al.main(["report", str(self.project)]), 0)
+        self.assertTrue((self.project / "AUDIT.md").exists())
+        self.assertFalse((self.project / al.HTML_REPORT_NAME).exists())
+
+    def test_html_out_dir_and_symlink_refusal(self):
+        out = self.project / "out"
+        code = al.main(["report", str(self.project), "--format", "html",
+                        "--out", str(out)])
+        self.assertEqual(code, 0)
+        self.assertTrue((out / al.HTML_REPORT_NAME).exists())
+        target = self.project / "elsewhere.html"
+        target.write_text("keep me", encoding="utf-8")
+        link = self.project / al.HTML_REPORT_NAME
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks not available")
+        code = al.main(["report", str(self.project), "--format", "html"])
+        self.assertEqual(code, 2)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep me")
+
+    def test_invalid_format_rejected(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                al.main(["report", str(self.project),
+                         "--format", "pdf"])
+        self.assertEqual(ctx.exception.code, 2)
+
+
 class TestEntryCountWording(unittest.TestCase):
     def test_singular_and_plural(self):
         self.assertEqual(al._entry_count(0), "0 entries")

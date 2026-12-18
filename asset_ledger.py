@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import html
 import io
 import json
 import os
@@ -27,7 +28,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
 
@@ -1264,16 +1265,196 @@ def render_audit(project: Path, ledger: dict, result: dict) -> str:
     return "\n".join(lines)
 
 
+HTML_REPORT_NAME = "ASSET_LEDGER_REPORT.html"
+
+_HTML_CSS = """
+:root { color-scheme: light dark; }
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+       margin: 2rem auto; max-width: 72rem; padding: 0 1rem;
+       line-height: 1.5; background: #ffffff; color: #1a1a1a; }
+h1 { font-size: 1.6rem; } h2 { margin-top: 2rem; font-size: 1.25rem; }
+table { border-collapse: collapse; width: 100%; margin: 1rem 0;
+        font-size: 0.9rem; }
+th, td { border: 1px solid #c9c9c9; padding: 0.35rem 0.5rem;
+         text-align: left; vertical-align: top;
+         overflow-wrap: anywhere; }
+th { background: #f0f0f0; }
+code { font-family: ui-monospace, Consolas, monospace; }
+.disclaimer { border-left: 4px solid #b58900; padding: 0.5rem 1rem;
+              background: #fff8e1; }
+.pass { color: #137333; font-weight: 700; }
+.fail { color: #b3261e; font-weight: 700; }
+.meta { color: #555555; }
+@media (prefers-color-scheme: dark) {
+  body { background: #16181d; color: #e8e8e8; }
+  th { background: #23262e; }
+  th, td { border-color: #3a3e47; }
+  .disclaimer { background: #2a2410; }
+  .pass { color: #7bd88f; } .fail { color: #ff8a80; }
+  .meta { color: #a8adb8; }
+  a { color: #8ab4f8; }
+}
+""".strip()
+
+
+def _esc(value) -> str:
+    """Escape any ledger value for HTML text and attribute contexts."""
+    return html.escape("" if value is None else str(value), quote=True)
+
+
+def _source_cell(value) -> str:
+    """Linkify http(s) source URLs only; anything else stays plain text
+    (a ``javascript:`` or ``data:`` value in a shared ledger must not
+    become a clickable payload)."""
+    text = str(value or "").strip()
+    if re.match(r"https?://", text, re.IGNORECASE):
+        return f'<a href="{_esc(text)}" rel="noopener noreferrer">{_esc(text)}</a>'
+    return _esc(text)
+
+
+def render_html_report(project: Path, ledger: dict, result: dict,
+                       generated_on=None) -> str:
+    """One self-contained HTML file: audit, entries, AI summary.
+
+    Inline CSS only, no scripts and no external resources, so the file
+    can be shared or archived as-is. Every ledger value is escaped.
+    """
+    if generated_on is None:
+        generated_on = date.today()
+    entries = sorted(ledger["entries"], key=lambda e: e["path"])
+    total = problem_count(result)
+    project_name = str(ledger.get("project") or project.name or project)
+    verdict = ('<span class="pass">PASS, no problems</span>' if total == 0
+               else f'<span class="fail">FAIL, {total} problem(s)</span>')
+    parts = [
+        "<!DOCTYPE html>",
+        '<html lang="en">',
+        "<head>",
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        f"<title>Asset ledger report — {_esc(project_name)}</title>",
+        f"<style>\n{_HTML_CSS}\n</style>",
+        "</head>",
+        "<body>",
+        "<h1>Asset ledger report</h1>",
+        f'<p class="meta">Project: {_esc(project_name)} · '
+        f"Generated: {generated_on.isoformat()} · "
+        f"godot-asset-ledger {VERSION}</p>",
+        f'<div class="disclaimer"><strong>Not legal advice.</strong> '
+        f"This report was generated from the records in "
+        f"<code>{LEDGER_NAME}</code>; it reports what those records say "
+        f"and does not verify that any recorded license is genuine. "
+        f"Steam's rules change: always check the current "
+        f'<a href="{STEAM_CONTENT_SURVEY_URL}" rel="noopener noreferrer">'
+        f"Steamworks Content Survey</a> documentation before "
+        f"submitting.</div>",
+        "<h2>Audit result</h2>",
+        f"<p>Result: {verdict}<br>"
+        f"Asset files found: {result['assets_found']}<br>"
+        f"Ledger entries: {result['entries']}</p>",
+    ]
+    sections = [
+        ("Unrecorded asset files", result["unrecorded_files"],
+         "Add each file (or a glob covering it) to the ledger."),
+        ("Entries with empty license", result["missing_license"],
+         "Record the license, or remove the asset."),
+        ("AI entries missing tool or model", result["missing_ai_info"],
+         "Record which tool and model generated the asset."),
+        ("Entries pointing at missing files", result["dangling_entries"],
+         "Fix the path, or remove the stale entry."),
+        ("Duplicate entries (same path recorded more than once)",
+         result["duplicate_entries"],
+         "Merge the duplicates into one entry and delete the rest."),
+    ]
+    for title, items, hint in sections:
+        parts.append(f"<h3>{_esc(title)}: {len(items)}</h3>")
+        if items:
+            parts.append("<ul>")
+            parts += [f"<li><code>{_esc(p)}</code></li>" for p in items]
+            parts.append("</ul>")
+            parts.append(f"<p>Fix: {_esc(hint)}</p>")
+
+    # AI disclosure summary: same grouping as the Markdown draft.
+    parts.append("<h2>AI disclosure summary</h2>")
+    groups = _group_ai_entries(entries)
+    if not groups:
+        parts.append(
+            "<p>No AI-generated or AI-assisted assets are recorded in "
+            "the ledger. If that is accurate, the pre-generated section "
+            "of the Content Survey can state that no content created "
+            "with the help of AI tools ships with the game.</p>")
+    else:
+        parts += [
+            "<p>Content created with the help of AI tools that ships "
+            "with the game, grouped by kind and tool. Use the Markdown "
+            "report (<code>report</code> without <code>--format "
+            "html</code>) for the paste-ready disclosure draft.</p>",
+            "<table><thead><tr><th>Kind</th><th>Tool</th><th>Model(s)</th>"
+            "<th>Items</th><th>AI-generated</th><th>AI-assisted</th>"
+            "<th>Human-edited</th></tr></thead><tbody>",
+        ]
+        for (kind, tool), items in groups.items():
+            models = sorted({str(e.get("model", "")).strip()
+                             for e in items
+                             if str(e.get("model", "")).strip()})
+            generated = sum(1 for e in items
+                            if e.get("origin") == "ai-generated")
+            assisted = sum(1 for e in items
+                           if e.get("origin") == "ai-assisted")
+            edited = sum(1 for e in items if e.get("human_edited"))
+            parts.append(
+                f"<tr><td>{_esc(kind)}</td><td>{_esc(tool)}</td>"
+                f"<td>{_esc(', '.join(models))}</td>"
+                f"<td>{len(items)}</td><td>{generated}</td>"
+                f"<td>{assisted}</td><td>{edited}</td></tr>")
+        parts.append("</tbody></table>")
+    parts.append(
+        "<p>Confirm before submitting: whether AI tools were used for "
+        "store-page or marketing materials, and whether the game "
+        "generates content with AI while it runs (live-generated) and, "
+        "if so, what guardrails prevent illegal content.</p>")
+
+    # Full entry list.
+    parts.append(f"<h2>Ledger entries: {len(entries)}</h2>")
+    if not entries:
+        parts.append("<p>No entries recorded yet.</p>")
+    else:
+        header = "".join(f"<th>{_esc(field)}</th>"
+                         for field in ENTRY_FIELDS)
+        parts.append(f"<table><thead><tr>{header}</tr></thead><tbody>")
+        for e in entries:
+            cells = []
+            for field in ENTRY_FIELDS:
+                if field == "source_url":
+                    cells.append(f"<td>{_source_cell(e.get(field))}</td>")
+                elif field == "human_edited":
+                    cells.append(
+                        f"<td>{'yes' if e.get(field) else 'no'}</td>")
+                elif field == "path":
+                    cells.append(f"<td><code>{_esc(e.get(field))}</code></td>")
+                else:
+                    cells.append(f"<td>{_esc(e.get(field))}</td>")
+            parts.append("<tr>" + "".join(cells) + "</tr>")
+        parts.append("</tbody></table>")
+    parts += ["</body>", "</html>", ""]
+    return "\n".join(parts)
+
+
 def cmd_report(args) -> int:
     project = resolve_project(args.project)
     ledger = load_ledger(ledger_path(project, args.ledger))
     result = audit(project, ledger, args.exclude)
     out_dir = Path(args.out).resolve() if args.out else project
-    outputs = {
-        "STEAM_AI_DISCLOSURE.md": render_steam_disclosure(ledger),
-        "CREDITS.md": render_credits(ledger),
-        "AUDIT.md": render_audit(project, ledger, result),
-    }
+    if getattr(args, "format", "md") == "html":
+        outputs = {
+            HTML_REPORT_NAME: render_html_report(project, ledger, result),
+        }
+    else:
+        outputs = {
+            "STEAM_AI_DISCLOSURE.md": render_steam_disclosure(ledger),
+            "CREDITS.md": render_credits(ledger),
+            "AUDIT.md": render_audit(project, ledger, result),
+        }
     # Refuse before writing anything if any output is a symlink, so a
     # planted link cannot redirect one report outside the project
     # while the others are written normally.
@@ -1294,8 +1475,10 @@ def cmd_report(args) -> int:
             f"check that the directory is writable"
         )
     total = problem_count(result)
+    see = HTML_REPORT_NAME if getattr(args, "format", "md") == "html" \
+        else "AUDIT.md"
     print(f"audit: {'PASS' if total == 0 else f'FAIL, {total} problem(s)'} "
-          f"(see AUDIT.md)")
+          f"(see {see})")
     # Files are written either way; a failing audit still exits 1 so CI
     # and scripts notice the problems.
     return 1 if total else 0
@@ -1401,6 +1584,12 @@ def build_parser() -> argparse.ArgumentParser:
                           metavar="PATTERN",
                           help="extra directory name or glob to exclude "
                                "(repeatable)")
+    p_report.add_argument("--format", choices=("md", "html"), default="md",
+                          help="md (default): STEAM_AI_DISCLOSURE.md, "
+                               "CREDITS.md, AUDIT.md; html: one "
+                               "self-contained ASSET_LEDGER_REPORT.html "
+                               "with the audit, entry list, and AI "
+                               "disclosure summary")
     p_report.set_defaults(func=cmd_report)
 
     return parser

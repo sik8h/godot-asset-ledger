@@ -5,6 +5,24 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-18
+
+### Added
+
+- `report --format html` writes one self-contained
+  `ASSET_LEDGER_REPORT.html` (audit result, entry list, and AI disclosure
+  summary; inline CSS with dark-mode support, no scripts or external
+  resources) instead of the three Markdown files. The Markdown format
+  remains the default.
+- Godot editor plugin: **Add** controls in the Asset Ledger bottom panel
+  (path, **Origin**, and **License** fields) record an asset through the
+  CLI without leaving the editor.
+
+### Changed
+
+- `docs/demo.md` refreshed with a measured 0.3.0 session, including
+  `add --from-attribution`.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
