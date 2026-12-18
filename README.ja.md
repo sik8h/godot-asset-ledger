@@ -63,7 +63,7 @@ python ../asset_ledger.py report .
 
 | コマンド | 内容 |
 |---|---|
-| `init [project]` | 空の `asset-ledger.json` を作成（`--force` で上書き）。 |
+| `init [project]` | 空の `asset-ledger.json` を作成（`--force` で上書き）。`--scan` はプロジェクトのアセットファイルをフォルダ単位の glob 項目にまとめて事前に埋めます（由来 `third-party`、ライセンス空欄、確認用 TODO メモ）。`--exclude パターン` は `scan` と同じです。 |
 | `add <ファイル\|フォルダ\|glob>...` | アセットを記録。フォルダを指定すると中のアセットファイルをすべて追加し、`--as-glob` を付けると `フォルダ/**` の1件として記録します。重複はスキップされます。`--from-csv ファイル` は `export-csv` で書き出した CSV の行を取り込みます（空欄は他の `add` オプションで補完）。`--from-attribution ファイル` は、既存の `ATTRIBUTION.md` などの Markdown 表（`File|Source|Author|License` とその一般的な変形）から記録を取り込みます。重複はスキップされ、解釈できない行は行番号で報告されて終了コード 1 になります。 |
 | `export-csv [project]` | 台帳を表計算ソフト編集用の CSV に書き出し（`--out ファイル`、既定 `asset-ledger.csv`、`-` で標準出力）。`add --from-csv` で再取り込みできます。 |
 | `scan [project]` | プロジェクトと台帳を照合して監査。問題があれば終了コード 1。`--json` で機械可読な出力、`--exclude パターン`（繰り返し可）で追加の除外。`--format github` は CI 向けに GitHub Actions の `::error` 注釈を問題ごとに 1 行出力します。標準の SPDX 表記に近いが正確でないライセンス表記（例: `MIT License`、`CC BY`）は正しい表記を提案する警告を出し、`--strict-license` を付けるとその警告を問題として数え終了コード 1 になります。 |
@@ -72,6 +72,7 @@ python ../asset_ledger.py report .
 | `diff 他の台帳` | 書き込まずに別の台帳とこのプロジェクトの台帳を比較します。相手にのみある項目、こちらにのみある項目、フィールドごとの変更を表示します。同一なら終了コード 0、異なれば 1、`--json` は機械可読な出力です。 |
 | `remove <パス>...` | パスまたは glob で記録項目を削除します（完全一致を優先し、なければ大文字小文字を区別しません）。台帳にないパスは警告され終了コード 1 になりますが、記録済みの項目は削除されます。`--dry-run` は書き込まずに報告のみです。 |
 | `update <パス>` | 記録項目のフィールドを変更します: `--new-path`、`--kind`、`--origin`、`--tool`、`--model`、`--license`、`--credit`、`--source-url`、`--human-edited`/`--no-human-edited`、`--notes`。指定したオプションだけが変わり、空文字列（`''`）でテキストフィールドを空にできます。`--dry-run` は書き込まずに報告のみです。 |
+| `list [project]` | 記録済み項目を表で表示し、表示件数/総件数を示します。フィルタは組み合わせ可能です: `--origin`、`--kind`、`--tool テキスト` と `--license テキスト`（大文字小文字を区別しない部分文字列）、`--missing-license`、`--ai`（AI 由来のみ）。`--json` は `{count, total, entries}` を出力します。 |
 | `stats [project]` | 台帳の統計を表示: 項目数、由来・種類・ツール・ライセンス別の分布、AI 比率、人間編集の比率、ファイルカバレッジ。情報用なのでカバレッジ不足でも終了コード 0、`--json` は機械可読な出力、`--exclude パターン` は `scan` と同じです。 |
 
 すべてのコマンドで `--help` が使え、`--version` でバージョンを表示します。

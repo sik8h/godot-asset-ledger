@@ -61,7 +61,7 @@ python ../asset_ledger.py report .
 
 | Command | What it does |
 |---|---|
-| `init [project]` | Create an empty `asset-ledger.json` (`--force` to overwrite). |
+| `init [project]` | Create an empty `asset-ledger.json` (`--force` to overwrite). `--scan` pre-fills it from the project's asset files, grouped by folder as glob entries (origin `third-party`, license blank, TODO notes to review); `--exclude PATTERN` as in `scan`. |
 | `add <file\|folder\|glob>...` | Record assets. A folder adds every asset file under it; `--as-glob` records the folder as one `folder/**` entry. Duplicates are skipped. `--from-csv FILE` imports rows from a CSV written by `export-csv` (blank cells fall back to the other `add` options). `--from-attribution FILE` imports rows from an existing Markdown credits table (ATTRIBUTION.md style). |
 | `export-csv [project]` | Export the ledger to CSV for spreadsheet editing (`--out FILE`, default `asset-ledger.csv`; `-` for stdout). Re-import with `add --from-csv`. The file starts with a UTF-8 BOM so Excel opens non-ASCII text correctly; `add --from-csv` accepts it with or without the BOM. |
 | `scan [project]` | Audit the project against the ledger. Exit 1 if problems are found. `--json` for machine-readable output, `--exclude PATTERN` (repeatable) for extra exclusions. `--format github` prints GitHub Actions `::error` annotations (one per problem) for CI. License strings close to a known SPDX identifier but not exact (e.g. `MIT License`, `CC BY`) produce a warning with a suggested spelling; `--strict-license` counts those warnings as problems (exit 1). |
@@ -70,6 +70,7 @@ python ../asset_ledger.py report .
 | `diff OTHER_LEDGER` | Compare another ledger against this project's without writing: entries only in the other ledger, only in this one, and field-by-field changes. Exit 0 when identical, 1 when different; `--json` for machine-readable output. |
 | `remove <path>...` | Remove recorded entries by path or glob (exact match, else case-insensitive). Paths not in the ledger are warned about (exit 1), but recorded ones are still removed. `--dry-run` reports without writing. |
 | `update <path>` | Change fields of a recorded entry: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. Only the options given change; an empty string (`''`) clears a text field. `--dry-run` reports without writing. |
+| `list [project]` | List recorded entries as a table, with a shown/total count. Filters combine: `--origin`, `--kind`, `--tool TEXT` and `--license TEXT` (case-insensitive substring), `--missing-license`, `--ai` (AI origins only). `--json` prints `{count, total, entries}`. |
 | `stats [project]` | Show ledger statistics: entry count, distribution by origin/kind/tool/license, AI share, human-edited share, and file coverage. Informational only (exit 0 even when coverage is incomplete); `--json` for machine-readable output, `--exclude PATTERN` as in `scan`. |
 
 `--help` works on every command; `--version` prints the version.

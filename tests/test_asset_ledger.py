@@ -1647,3 +1647,187 @@ class TestRemoveUpdate(LedgerTestCase):
         entry = [e for e in self.ledger()["entries"]
                  if e["path"] == "assets/hero.png"][0]
         self.assertEqual(entry["kind"], "other")
+
+
+class TestInitScan(LedgerTestCase):
+    def run_cmd(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_scan_groups_by_folder(self):
+        self.write_asset("assets/textures/hero.png")
+        self.write_asset("assets/textures/ground.jpg")
+        self.write_asset("assets/models/crate.glb")
+        self.write_asset("logo.svg")
+        self.write_asset("icon.png")
+        code, out, _err = self.run_cmd(
+            ["init", str(self.project), "--scan"])
+        self.assertEqual(code, 0)
+        entries = {e["path"]: e for e in self.ledger()["entries"]}
+        self.assertEqual(set(entries), {
+            "assets/textures/**", "assets/models/**",
+            "logo.svg", "icon.png"})
+        tex = entries["assets/textures/**"]
+        self.assertEqual(tex["kind"], "texture")
+        self.assertEqual(tex["origin"], "third-party")
+        self.assertEqual(tex["license"], "")
+        self.assertIn("TODO", tex["notes"])
+        self.assertIn("2 asset file(s)", tex["notes"])
+        self.assertIn("covering 5 asset file(s)", out)
+
+    def test_scan_mixed_kind_and_exclude(self):
+        self.write_asset("assets/hero.png")
+        self.write_asset("assets/theme.ogg")
+        self.write_asset("vendor/skip.png")
+        code, _out, _err = self.run_cmd(
+            ["init", str(self.project), "--scan",
+             "--exclude", "vendor"])
+        self.assertEqual(code, 0)
+        entries = self.ledger()["entries"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["path"], "assets/**")
+        self.assertEqual(entries[0]["kind"], "mixed")
+
+    def test_scan_refuses_existing_and_force_warns(self):
+        self.write_asset("assets/hero.png")
+        self.init()
+        code, _out, err = self.run_cmd(
+            ["init", str(self.project), "--scan"])
+        self.assertEqual(code, 2)
+        self.assertIn("already exists", err)
+        code, _out, err = self.run_cmd(
+            ["init", str(self.project), "--scan", "--force"])
+        self.assertEqual(code, 0)
+        self.assertIn("without a backup", err)
+        self.assertEqual(len(self.ledger()["entries"]), 1)
+
+    def test_scan_empty_project(self):
+        code, out, _err = self.run_cmd(
+            ["init", str(self.project), "--scan"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.ledger()["entries"], [])
+        self.assertIn("covering 0 asset file(s)", out)
+
+
+class TestList(LedgerTestCase):
+    def entry(self, path, **kw):
+        base = {"path": path, "kind": "texture", "origin": "self-made",
+                "tool": "", "model": "", "license": "CC0-1.0",
+                "credit": "", "source_url": "", "human_edited": False,
+                "notes": ""}
+        base.update(kw)
+        return base
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+        entries = [
+            self.entry("assets/hero.png", origin="ai-generated",
+                       tool="Tripo", model="v2",
+                       license="Commercial use (tool terms)"),
+            self.entry("assets/rock.glb", kind="model",
+                       origin="ai-assisted", tool="Meshy", model="v1",
+                       license="CC-BY-SA-4.0"),
+            self.entry("assets/theme.ogg", kind="audio",
+                       origin="third-party", license="CC-BY-4.0"),
+            self.entry("assets/tree.png", license=""),
+            self.entry("assets/ui/**", kind="mixed", license="  "),
+        ]
+        (self.project / al.LEDGER_NAME).write_text(json.dumps(
+            {"schema_version": al.SCHEMA_VERSION, "project": "x",
+             "entries": entries}), encoding="utf-8")
+
+    def run_cmd(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def list_json(self, *extra):
+        code, out, _err = self.run_cmd(
+            ["list", str(self.project), "--json", *extra])
+        self.assertEqual(code, 0)
+        return json.loads(out)
+
+    def paths(self, data):
+        return [e["path"] for e in data["entries"]]
+
+    def test_list_all_table_and_count(self):
+        code, out, _err = self.run_cmd(["list", str(self.project)])
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("path"))
+        self.assertIn("license", lines[0])
+        self.assertIn("assets/hero.png", out)
+        self.assertIn("Tripo", out)
+        self.assertIn("(empty)", out)
+        self.assertEqual(lines[-1], "5 entries of 5 entries shown")
+
+    def test_list_json_count_total_entries(self):
+        data = self.list_json()
+        self.assertEqual(data["count"], 5)
+        self.assertEqual(data["total"], 5)
+        self.assertEqual(data["entries"][0]["tool"], "Tripo")
+
+    def test_list_origin_and_kind_filters(self):
+        self.assertEqual(
+            self.paths(self.list_json("--origin", "third-party")),
+            ["assets/theme.ogg"])
+        self.assertEqual(
+            self.paths(self.list_json("--kind", "texture")),
+            ["assets/hero.png", "assets/tree.png"])
+
+    def test_list_ai_filter(self):
+        data = self.list_json("--ai")
+        self.assertEqual(self.paths(data),
+                         ["assets/hero.png", "assets/rock.glb"])
+        self.assertEqual(data["count"], 2)
+        self.assertEqual(data["total"], 5)
+
+    def test_list_tool_and_license_substring_case_insensitive(self):
+        self.assertEqual(self.paths(self.list_json("--tool", "trip")),
+                         ["assets/hero.png"])
+        self.assertEqual(
+            self.paths(self.list_json("--license", "cc-by")),
+            ["assets/rock.glb", "assets/theme.ogg"])
+
+    def test_list_missing_license_includes_whitespace(self):
+        self.assertEqual(
+            self.paths(self.list_json("--missing-license")),
+            ["assets/tree.png", "assets/ui/**"])
+
+    def test_list_filters_combine_with_and(self):
+        self.assertEqual(
+            self.paths(self.list_json("--ai", "--kind", "model")),
+            ["assets/rock.glb"])
+        data = self.list_json("--ai", "--kind", "audio")
+        self.assertEqual(data["count"], 0)
+        self.assertEqual(data["entries"], [])
+
+    def test_list_no_match_table_exit_0(self):
+        code, out, _err = self.run_cmd(
+            ["list", str(self.project), "--tool", "NoSuchTool"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[-1],
+                         "0 entries of 5 entries shown")
+
+    def test_list_contradictory_filters_exit_2(self):
+        code, _out, err = self.run_cmd(
+            ["list", str(self.project), "--ai",
+             "--origin", "self-made"])
+        self.assertEqual(code, 2)
+        self.assertIn("--ai cannot be combined", err)
+        code, _out, err = self.run_cmd(
+            ["list", str(self.project), "--missing-license",
+             "--license", "MIT"])
+        self.assertEqual(code, 2)
+        self.assertIn("--missing-license cannot be combined", err)
+
+    def test_list_missing_ledger_exit_2(self):
+        code, _out, err = self.run_cmd(
+            ["list", str(self.project / "nope")])
+        self.assertEqual(code, 2)

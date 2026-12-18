@@ -5,6 +5,21 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-18
+
+### Added
+
+- `list [project]` lists recorded entries as a table with a
+  shown/total count. Filters combine: `--origin`, `--kind`,
+  `--tool TEXT` and `--license TEXT` (case-insensitive substring),
+  `--missing-license`, and `--ai` (AI origins only). `--json` prints
+  `{count, total, entries}`.
+- `init --scan` pre-fills a new ledger from the project's asset
+  files, grouped by folder as glob entries (origin `third-party`,
+  license blank, TODO notes to review), so an existing project gets
+  a reviewable starting ledger in one command. `--exclude PATTERN`
+  works as in `scan`.
+
 ## [0.7.0] - 2026-12-18
 
 ### Added

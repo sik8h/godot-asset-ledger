@@ -60,7 +60,7 @@ python ../asset_ledger.py report .
 
 | 명령 | 하는 일 |
 |---|---|
-| `init [project]` | 빈 `asset-ledger.json` 생성 (`--force`로 덮어쓰기). |
+| `init [project]` | 빈 `asset-ledger.json` 생성 (`--force`로 덮어쓰기). `--scan`은 프로젝트 에셋 파일을 폴더 단위 glob 항목으로 묶어 미리 채웁니다(출처 `third-party`, 라이선스 빈칸, 확인용 TODO 메모). `--exclude 패턴`은 `scan`과 같습니다. |
 | `add <파일\|폴더\|glob>...` | 에셋 기록. 폴더는 안의 에셋 파일을 전부 추가하고, `--as-glob`을 주면 `폴더/**` 한 줄로 기록합니다. 중복은 건너뜁니다. `--from-csv 파일`은 `export-csv`로 뽑은 CSV 행을 가져옵니다(빈 칸은 다른 `add` 옵션으로 채움). `--from-attribution 파일`은 기존 마크다운 크레딧 표(ATTRIBUTION.md 형식)에서 행을 가져옵니다. |
 | `export-csv [project]` | 장부를 스프레드시트 편집용 CSV로 내보내기 (`--out 파일`, 기본 `asset-ledger.csv`, `-`는 표준출력). `add --from-csv`로 다시 가져옵니다. 파일 맨 앞에 UTF-8 BOM이 붙어 있어 엑셀에서 한글 등 비ASCII 문자가 깨지지 않으며, `add --from-csv`는 BOM이 있어도 없어도 읽습니다. |
 | `scan [project]` | 장부와 프로젝트 대조 검사. 문제 있으면 종료코드 1. `--json` 기계용 출력, `--exclude 패턴`(반복 가능) 추가 제외. `--format github`은 CI용 GitHub Actions `::error` 주석을 문제마다 한 줄씩 출력합니다. 표준 SPDX 표기에 가깝지만 정확하지 않은 라이선스 표기(예: `MIT License`, `CC BY`)는 올바른 표기를 제안하는 경고를 내며, `--strict-license`를 주면 그 경고를 문제로 세어 종료코드 1이 됩니다. |
@@ -69,6 +69,7 @@ python ../asset_ledger.py report .
 | `diff 다른장부` | 쓰지 않고 다른 장부와 이 프로젝트 장부를 비교합니다. 상대에만 있는 항목, 이쪽에만 있는 항목, 필드별 변경을 표시합니다. 동일하면 종료코드 0, 다르면 1이며 `--json`은 기계용 출력입니다. |
 | `remove <경로>...` | 경로 또는 glob으로 기록 항목을 삭제합니다(정확히 일치하는 항목 우선, 없으면 대소문자 무시). 장부에 없는 경로는 경고하고 종료코드 1이 되지만, 기록된 항목은 그대로 삭제됩니다. `--dry-run`은 쓰지 않고 보고만 합니다. |
 | `update <경로>` | 기록 항목의 필드를 바꿉니다: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. 지정한 옵션만 바뀌고, 빈 문자열(`''`)을 주면 텍스트 필드가 비워집니다. `--dry-run`은 쓰지 않고 보고만 합니다. |
+| `list [project]` | 기록된 항목을 표로 표시하고 표시/전체 건수를 보여줍니다. 필터는 조합할 수 있습니다: `--origin`, `--kind`, `--tool 텍스트`와 `--license 텍스트`(대소문자 무시 부분 문자열), `--missing-license`, `--ai`(AI 출처만). `--json`은 `{count, total, entries}`를 출력합니다. |
 | `stats [project]` | 장부 통계 표시: 항목 수, 출처·종류·도구·라이선스별 분포, AI 비율, 인간 편집 비율, 파일 커버리지. 정보용이라 커버리지가 모자라도 종료코드 0이며, `--json`은 기계용 출력, `--exclude 패턴`은 `scan`과 같습니다. |
 
 모든 명령에 `--help`가 있고, `--version`으로 버전을 봅니다.

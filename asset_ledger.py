@@ -29,7 +29,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
 
@@ -945,16 +945,54 @@ def cmd_init(args) -> int:
         raise LedgerError(
             f"ledger already exists: {path} (use --force to overwrite)"
         )
+    if path.exists() and args.force:
+        print(f"warning: overwriting existing ledger without a backup: "
+              f"{path}", file=sys.stderr)
+    entries = []
+    asset_count = 0
+    if args.scan:
+        assets, _all = walk_project(project, args.exclude)
+        asset_count = len(assets)
+        groups = {}
+        for rel in assets:
+            parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+            groups.setdefault(parent, []).append(rel)
+        for parent in sorted(groups):
+            files = groups[parent]
+            if not parent:
+                # Root-level files get one entry each (no folder to glob).
+                for rel in files:
+                    entries.append(new_entry(
+                        rel, kind=detect_kind(rel), origin="third-party",
+                        notes=("TODO: verify origin and license "
+                               "(auto-created by init --scan)"),
+                    ))
+                continue
+            kinds = {detect_kind(f) for f in files}
+            entries.append(new_entry(
+                f"{parent}/**",
+                kind=kinds.pop() if len(kinds) == 1 else "mixed",
+                origin="third-party",
+                notes=("TODO: verify origin and license "
+                       f"(auto-created by init --scan, "
+                       f"{len(files)} asset file(s))"),
+            ))
     data = {
         "schema_version": SCHEMA_VERSION,
         "project": args.project_name or project.name,
-        "entries": [],
+        "entries": entries,
     }
     save_ledger(path, data)
     print(f"created {path}")
-    print("next: add assets, e.g. "
-          "`add assets --origin ai-generated --tool <tool> --model <model> "
-          "--license <license>`")
+    if args.scan:
+        print(f"recorded {_entry_count(len(entries))} covering "
+              f"{asset_count} asset file(s); origin defaults to "
+              f"third-party and licenses are blank — review each entry, "
+              f"then run `scan`")
+    else:
+        print("next: add assets, e.g. "
+              "`add assets --origin ai-generated --tool <tool> "
+              "--model <model> --license <license>`")
     return 0
 
 
@@ -1695,6 +1733,88 @@ def cmd_stats(args) -> int:
     return 0
 
 
+def filter_entries(entries, origin=None, kind=None, tool=None,
+                   license_text=None, missing_license=False, ai=False):
+    """Entries matching every given filter (AND).
+
+    ``origin``/``kind`` match exactly; ``tool``/``license_text`` match
+    as case-insensitive substrings so ``--license cc-by`` finds both
+    CC-BY-4.0 and CC-BY-SA-4.0. ``missing_license`` keeps entries
+    whose license is empty or whitespace; ``ai`` keeps AI origins.
+    """
+    def matches(entry):
+        if origin is not None and entry.get("origin") != origin:
+            return False
+        if kind is not None and entry.get("kind") != kind:
+            return False
+        if ai and entry.get("origin") not in AI_ORIGINS:
+            return False
+        if tool is not None and tool.casefold() not in str(
+                entry.get("tool", "")).casefold():
+            return False
+        license_value = str(entry.get("license", ""))
+        if missing_license and license_value.strip():
+            return False
+        if license_text is not None and license_text.casefold() not in \
+                license_value.casefold():
+            return False
+        return True
+
+    return [e for e in entries if matches(e)]
+
+
+def cmd_list(args) -> int:
+    """List ledger entries matching the filters as a table (or JSON
+    with ``--json``), with the match count. Informational: exit 0
+    even when nothing matches, exit 2 on errors or contradictory
+    filters. Nothing is written."""
+    if args.ai and args.origin is not None \
+            and args.origin not in AI_ORIGINS:
+        raise LedgerError(
+            f"--ai cannot be combined with --origin {args.origin} "
+            f"(not an AI origin); use one of: {', '.join(AI_ORIGINS)}")
+    if args.missing_license and args.license is not None:
+        raise LedgerError(
+            "--missing-license cannot be combined with --license")
+    project = resolve_project(args.project)
+    ledger = load_ledger(ledger_path(project, args.ledger))
+    entries = ledger["entries"]
+    matched = filter_entries(
+        entries, origin=args.origin, kind=args.kind, tool=args.tool,
+        license_text=args.license,
+        missing_license=args.missing_license, ai=args.ai)
+    if args.json:
+        print(json.dumps(
+            {"count": len(matched), "total": len(entries),
+             "entries": matched},
+            ensure_ascii=False, indent=2))
+        return 0
+    columns = ("path", "kind", "origin", "tool", "model", "license")
+
+    def cell(entry, field):
+        value = " ".join(str(entry.get(field, "")).split())
+        if value:
+            return value
+        return "(empty)" if field == "license" else "-"
+
+    rows = [[cell(e, field) for field in columns] for e in matched]
+    widths = [max(len(columns[i]),
+                  *(len(row[i]) for row in rows)) if rows
+              else len(columns[i]) for i in range(len(columns))]
+
+    def render(row):
+        return "  ".join(value.ljust(widths[i])
+                          for i, value in enumerate(row)).rstrip()
+
+    print(render(list(columns)))
+    print(render(["-" * width for width in widths]))
+    for row in rows:
+        print(render(row))
+    print(f"{_entry_count(len(matched))} of "
+          f"{_entry_count(len(entries))} shown")
+    return 0
+
+
 # --------------------------------------------------------------------------
 # Report generation
 # --------------------------------------------------------------------------
@@ -2151,7 +2271,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--project-name", default=None,
                         help="project name stored in the ledger")
     p_init.add_argument("--force", action="store_true",
-                        help="overwrite an existing ledger")
+                        help="overwrite an existing ledger (no backup "
+                             "is made)")
+    p_init.add_argument("--scan", action="store_true",
+                        help="pre-fill the ledger from the project's "
+                             "asset files, grouped by folder as glob "
+                             "entries (origin third-party, license "
+                             "blank, TODO notes to review)")
+    p_init.add_argument("--exclude", action="append", default=[],
+                        metavar="PATTERN",
+                        help="with --scan, exclude a directory name or "
+                             "glob (repeatable)")
     p_init.set_defaults(func=cmd_init)
 
     p_add = sub.add_parser(
@@ -2360,6 +2490,32 @@ def build_parser() -> argparse.ArgumentParser:
                          help="print the statistics as JSON (shares "
                               "and coverage as 0..1 ratios)")
     p_stats.set_defaults(func=cmd_stats)
+
+    p_list = sub.add_parser(
+        "list", help="list ledger entries matching filters as a "
+                     "table with a match count (filters combine "
+                     "with AND; informational, exit 0; writes "
+                     "nothing)")
+    common(p_list)
+    p_list.add_argument("--origin", choices=ORIGINS, default=None,
+                        help="only entries with this origin")
+    p_list.add_argument("--kind", choices=KINDS, default=None,
+                        help="only entries of this kind")
+    p_list.add_argument("--tool", default=None, metavar="TEXT",
+                        help="only entries whose tool contains TEXT "
+                             "(case-insensitive)")
+    p_list.add_argument("--license", default=None, metavar="TEXT",
+                        help="only entries whose license contains "
+                             "TEXT (case-insensitive, so 'cc-by' "
+                             "matches CC-BY-4.0 and CC-BY-SA-4.0)")
+    p_list.add_argument("--missing-license", action="store_true",
+                        help="only entries with an empty license")
+    p_list.add_argument("--ai", action="store_true",
+                        help="only AI entries (ai-generated or "
+                             "ai-assisted)")
+    p_list.add_argument("--json", action="store_true",
+                        help="print {count, total, entries} as JSON")
+    p_list.set_defaults(func=cmd_list)
 
     return parser
 
