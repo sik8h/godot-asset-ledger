@@ -70,8 +70,11 @@ python ../asset_ledger.py report .
 | `update <路径>` | 修改已记录条目的字段：`--new-path`、`--kind`、`--origin`、`--tool`、`--model`、`--license`、`--credit`、`--source-url`、`--human-edited`/`--no-human-edited`、`--notes`。只有给出的选项会改变；空字符串（`''`）可清空文本字段。`--dry-run` 只报告不写入。 |
 | `list [project]` | 以表格列出已记录条目，并显示显示数/总数。过滤条件可组合：`--origin`、`--kind`、`--tool 文本` 与 `--license 文本`（不区分大小写的子串）、`--missing-license`、`--ai`（仅 AI 来源）。`--json` 输出 `{count, total, entries}`。 |
 | `stats [project]` | 显示台账统计：条目数、按来源/种类/工具/许可证的分布、AI 占比、人工编辑占比和文件覆盖率。仅供参考（覆盖不全也退出码 0）；`--json` 输出机器可读结果，`--exclude 模式` 与 `scan` 相同。 |
+| `completion bash\|zsh\|powershell` | 输出所选 shell 的补全脚本（命令、选项和可选值）。安装说明在脚本开头的注释中。 |
 
 每个命令都支持 `--help`；`--version` 显示版本。
+
+可选默认值可放在项目根目录的 `asset-ledger.config.json` 中：`exclude`（目录名/glob 列表）、`strict_license`（`true`/`false`，`scan` 的默认值）和 `report_format`（`md`、`html` 或 `json`，`report` 的默认值）。命令行选项优先，但 `--exclude` 会追加到配置列表。未知键或类型错误会报错（退出码 2），不会被静默忽略。
 
 素材文件按扩展名识别：`png jpg jpeg webp svg tga bmp hdr exr`（纹理）、
 `glb gltf obj fbx stl dae`（模型）、`wav ogg mp3 flac opus`（音频）、

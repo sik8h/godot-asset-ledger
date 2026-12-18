@@ -29,9 +29,12 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.9.0"
+VERSION = "1.0.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
+CONFIG_NAME = "asset-ledger.config.json"
+REPORT_FORMATS = ("md", "html", "json")
+CONFIG_KEYS = ("exclude", "strict_license", "report_format")
 
 ASSET_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".webp", ".svg", ".tga", ".bmp",  # textures / images
@@ -938,8 +941,97 @@ def resolve_project(value) -> Path:
     return project
 
 
+def _config_error(path: Path, detail: str) -> LedgerError:
+    return LedgerError(f"invalid config file: {path}: {detail}")
+
+
+def load_config(project: Path) -> dict:
+    """Load optional defaults from ``asset-ledger.config.json``.
+
+    Supported keys are ``exclude`` (a list of directory names/globs),
+    ``strict_license`` (a boolean scan default), and
+    ``report_format`` (``md``, ``html``, or ``json``). Unknown keys
+    and wrong types are errors rather than being silently ignored, so
+    a typo cannot quietly disable a default the user meant to set.
+    Command-line options take precedence over these defaults.
+    """
+    path = project / CONFIG_NAME
+    if not path.exists():
+        return {"exclude": [], "strict_license": None,
+                "report_format": None}
+    if not path.is_file():
+        raise _config_error(path, "config path is not a file")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except UnicodeDecodeError as exc:
+        raise _config_error(
+            path, f"config is not valid UTF-8 text ({exc}); "
+                  f"re-save the file as UTF-8")
+    except json.JSONDecodeError as exc:
+        raise _config_error(path, f"config is not valid JSON ({exc})")
+    except OSError as exc:
+        raise _config_error(path, f"cannot read config ({exc})")
+    if not isinstance(data, dict):
+        raise _config_error(
+            path, "top level must be a JSON object with keys: "
+                  + ", ".join(CONFIG_KEYS))
+    unknown = sorted(set(data) - set(CONFIG_KEYS))
+    if unknown:
+        raise _config_error(
+            path, f"unknown key(s): {', '.join(unknown)}; "
+                  f"supported keys: {', '.join(CONFIG_KEYS)}")
+
+    exclude = data.get("exclude", [])
+    if not isinstance(exclude, list):
+        raise _config_error(
+            path, "'exclude' must be a list of directory names/globs")
+    normalized_exclude = []
+    for pattern in exclude:
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise _config_error(
+                path, "'exclude' entries must be non-empty strings")
+        pattern = pattern.strip()
+        try:
+            glob_to_regex(pattern)
+        except LedgerError as exc:
+            raise _config_error(path, f"invalid 'exclude' pattern: {exc}")
+        normalized_exclude.append(pattern)
+
+    strict_license = data.get("strict_license")
+    if strict_license is not None \
+            and not isinstance(strict_license, bool):
+        raise _config_error(
+            path, "'strict_license' must be true or false")
+
+    report_format = data.get("report_format")
+    if report_format is not None and report_format not in REPORT_FORMATS:
+        raise _config_error(
+            path, "'report_format' must be one of: "
+                  + ", ".join(REPORT_FORMATS))
+
+    return {"exclude": normalized_exclude,
+            "strict_license": strict_license,
+            "report_format": report_format}
+
+
+def _configured_excludes(config: dict, cli_excludes=()) -> list:
+    """Config exclude patterns plus CLI ones, de-duplicated in order.
+
+    ``--exclude`` is repeatable, so CLI patterns extend the config
+    list instead of replacing it; scalar defaults (strict license,
+    report format) are overridden by their CLI options.
+    """
+    merged = []
+    for pattern in list(config.get("exclude", [])) \
+            + list(cli_excludes or ()):
+        if pattern not in merged:
+            merged.append(pattern)
+    return merged
+
+
 def cmd_init(args) -> int:
     project = resolve_project(args.project)
+    config = load_config(project) if args.scan else {"exclude": []}
     path = ledger_path(project, args.ledger)
     if path.exists() and not args.force:
         raise LedgerError(
@@ -951,7 +1043,8 @@ def cmd_init(args) -> int:
     entries = []
     asset_count = 0
     if args.scan:
-        assets, _all = walk_project(project, args.exclude)
+        assets, _all = walk_project(
+            project, _configured_excludes(config, args.exclude))
         asset_count = len(assets)
         groups = {}
         for rel in assets:
@@ -1685,7 +1778,6 @@ def cmd_scan(args) -> int:
                 "--json cannot be combined with --format; "
                 "use --format json instead")
         fmt = "json"
-    strict = getattr(args, "strict_license", False)
     write_baseline = getattr(args, "write_baseline", None)
     baseline_file = getattr(args, "baseline", None)
     if write_baseline and baseline_file:
@@ -1693,8 +1785,13 @@ def cmd_scan(args) -> int:
             "--write-baseline and --baseline cannot be combined; "
             "write the baseline first, then scan against it")
     project = resolve_project(args.project)
+    config = load_config(project)
+    cli_strict = getattr(args, "strict_license", None)
+    strict = cli_strict if cli_strict is not None else bool(
+        config["strict_license"])
     ledger = load_ledger(ledger_path(project, args.ledger))
-    result = audit(project, ledger, args.exclude)
+    result = audit(project, ledger,
+                   _configured_excludes(config, args.exclude))
     if write_baseline:
         items = _problem_items(result)
         _write_baseline(Path(write_baseline), items)
@@ -1868,8 +1965,10 @@ def cmd_stats(args) -> int:
     coverage is incomplete (use ``scan`` to gate on problems),
     exit 2 on errors. Nothing is written."""
     project = resolve_project(args.project)
+    config = load_config(project)
     ledger = load_ledger(ledger_path(project, args.ledger))
-    stats = compute_stats(project, ledger, args.exclude)
+    stats = compute_stats(
+        project, ledger, _configured_excludes(config, args.exclude))
     if args.json:
         print(json.dumps(stats, ensure_ascii=False, indent=2))
         return 0
@@ -2458,18 +2557,22 @@ def render_json_report(project: Path, ledger: dict, result: dict,
 
 def cmd_report(args) -> int:
     project = resolve_project(args.project)
+    config = load_config(project)
+    fmt = getattr(args, "format", None) or config["report_format"] \
+        or "md"
+    excludes = _configured_excludes(config, args.exclude)
     ledger = load_ledger(ledger_path(project, args.ledger))
-    result = audit(project, ledger, args.exclude)
+    result = audit(project, ledger, excludes)
     out_dir = Path(args.out).resolve() if args.out else project
-    if getattr(args, "format", "md") == "html":
+    if fmt == "html":
         outputs = {
             HTML_REPORT_NAME: render_html_report(project, ledger, result),
         }
-    elif getattr(args, "format", "md") == "json":
+    elif fmt == "json":
         outputs = {
             JSON_REPORT_NAME: render_json_report(
                 project, ledger, result,
-                stats=compute_stats(project, ledger, args.exclude)),
+                stats=compute_stats(project, ledger, excludes)),
         }
     else:
         outputs = {
@@ -2498,8 +2601,7 @@ def cmd_report(args) -> int:
         )
     total = problem_count(result)
     see = {"html": HTML_REPORT_NAME,
-           "json": JSON_REPORT_NAME}.get(
-               getattr(args, "format", "md"), "AUDIT.md")
+           "json": JSON_REPORT_NAME}.get(fmt, "AUDIT.md")
     print(f"audit: {'PASS' if total == 0 else f'FAIL, {total} problem(s)'} "
           f"(see {see})")
     # Files are written either way; a failing audit still exits 1 so CI
@@ -2516,7 +2618,10 @@ def build_parser() -> argparse.ArgumentParser:
         prog="godot-asset-ledger",
         description="Track where every Godot game asset came from; audit "
                     "the ledger and generate a Steam AI-disclosure draft, "
-                    "credits, and an audit report.",
+                    "credits, and an audit report. Defaults for exclude "
+                    "patterns, scan strict-license, and report format can "
+                    f"be set in <project>/{CONFIG_NAME}; command-line "
+                    "options take precedence.",
     )
     parser.add_argument("--version", action="version",
                         version=f"%(prog)s {VERSION}")
@@ -2543,7 +2648,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--exclude", action="append", default=[],
                         metavar="PATTERN",
                         help="with --scan, exclude a directory name or "
-                             "glob (repeatable)")
+                             "glob (repeatable; added to the config "
+                             "file's exclude patterns)")
     p_init.set_defaults(func=cmd_init)
 
     p_add = sub.add_parser(
@@ -2601,17 +2707,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--exclude", action="append", default=[],
                         metavar="PATTERN",
                         help="extra directory name or glob to exclude "
-                             "(repeatable; .godot/.git are always excluded)")
+                             "(repeatable; added to the config file's "
+                             "exclude patterns; .godot/.git are always "
+                             "excluded)")
     p_scan.add_argument("--json", action="store_true",
                         help="print the audit result as JSON "
                              "(same as --format json)")
-    p_scan.add_argument("--strict-license", action="store_true",
+    p_scan.add_argument("--strict-license",
+                        action=argparse.BooleanOptionalAction,
+                        default=None,
                         help="count license spelling warnings (near-miss "
                              "SPDX identifiers such as 'MIT License' or "
                              "'CC BY') as problems; without this flag "
                              "they are warnings only and the exit code "
                              "stays 0. Free-form license wording is "
-                             "never warned about")
+                             "never warned about. The config file's "
+                             "strict_license sets the default; "
+                             "--no-strict-license overrides it")
     p_scan.add_argument("--format", choices=("text", "json", "github"),
                         default="text",
                         help="text (default): human-readable summary; "
@@ -2641,10 +2753,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.add_argument("--exclude", action="append", default=[],
                           metavar="PATTERN",
                           help="extra directory name or glob to exclude "
-                               "(repeatable)")
-    p_report.add_argument("--format", choices=("md", "html", "json"),
-                          default="md",
-                          help="md (default): STEAM_AI_DISCLOSURE.md, "
+                               "(repeatable; added to the config "
+                               "file's exclude patterns)")
+    p_report.add_argument("--format", choices=REPORT_FORMATS,
+                          default=None,
+                          help="md (default, or the config file's "
+                               "report_format): STEAM_AI_DISCLOSURE.md, "
                                "CREDITS.md, AUDIT.md; html: one "
                                "self-contained ASSET_LEDGER_REPORT.html "
                                "with the audit, entry list, and AI "
@@ -2762,7 +2876,9 @@ def build_parser() -> argparse.ArgumentParser:
                          metavar="PATTERN",
                          help="extra directory name or glob to exclude "
                               "from the coverage count (repeatable; "
-                              ".godot/.git are always excluded)")
+                              "added to the config file's exclude "
+                              "patterns; .godot/.git are always "
+                              "excluded)")
     p_stats.add_argument("--json", action="store_true",
                          help="print the statistics as JSON (shares "
                               "and coverage as 0..1 ratios)")
@@ -2794,7 +2910,221 @@ def build_parser() -> argparse.ArgumentParser:
                         help="print {count, total, entries} as JSON")
     p_list.set_defaults(func=cmd_list)
 
+    p_completion = sub.add_parser(
+        "completion", help="print a shell completion script for "
+                           "bash, zsh, or PowerShell (static script "
+                           "generated from the command definitions; "
+                           "install instructions are in its header "
+                           "comment)")
+    p_completion.add_argument("shell",
+                              choices=("bash", "zsh", "powershell"),
+                              help="shell to generate completion for")
+    p_completion.set_defaults(func=cmd_completion)
+
     return parser
+
+
+# --------------------------------------------------------------------------
+# Shell completion (static scripts generated from the parser definition,
+# so commands, options, and choice values never drift out of sync)
+# --------------------------------------------------------------------------
+
+def _completion_spec():
+    """[(command, help, [(option, help, choices-or-None), ...]), ...]"""
+    parser = build_parser()
+    spec = []
+    for action in parser._actions:
+        if not isinstance(action, argparse._SubParsersAction):
+            continue
+        helps = {a.dest: (a.help or "") for a in action._choices_actions}
+        for name, sub_parser in action.choices.items():
+            options = []
+            for opt in sub_parser._actions:
+                if not opt.option_strings:
+                    continue
+                choices = (tuple(opt.choices)
+                           if opt.choices else None)
+                takes_value = not isinstance(
+                    opt, (argparse._StoreTrueAction,
+                          argparse._StoreFalseAction,
+                          argparse._HelpAction,
+                          argparse.BooleanOptionalAction))
+                for flag in opt.option_strings:
+                    options.append((flag, opt.help or "", choices,
+                                    takes_value))
+            spec.append((name, helps.get(name, ""), options))
+    return spec
+
+
+def _bash_completion(spec) -> str:
+    commands = " ".join(name for name, _h, _o in spec)
+    lines = [
+        "# godot-asset-ledger bash completion.",
+        "# Install: godot-asset-ledger completion bash > "
+        "~/.local/share/bash-completion/completions/godot-asset-ledger",
+        "# (or append the output to ~/.bashrc).",
+        "_godot_asset_ledger() {",
+        "    local cur prev cmd opts",
+        "    cur=\"${COMP_WORDS[COMP_CWORD]}\"",
+        "    prev=\"${COMP_WORDS[COMP_CWORD-1]}\"",
+        "    cmd=\"${COMP_WORDS[1]}\"",
+        "    case \"$cmd:$prev\" in",
+    ]
+    for name, _help, options in spec:
+        for flag, _ohelp, choices, _v in options:
+            if choices:
+                lines.append(
+                    f"        {name}:{flag}) COMPREPLY=( $(compgen "
+                    f"-W \"{' '.join(choices)}\" -- \"$cur\") ); "
+                    "return ;;")
+    lines += [
+        "    esac",
+        "    if [ \"$COMP_CWORD\" -eq 1 ]; then",
+        f"        COMPREPLY=( $(compgen -W \"{commands} --help "
+        "--version\" -- \"$cur\") )",
+        "        return",
+        "    fi",
+        "    case \"$cmd\" in",
+    ]
+    for name, _help, options in spec:
+        opts = " ".join(flag for flag, _h, _c, _v in options)
+        lines.append(f"        {name}) opts=\"{opts}\" ;;")
+    lines += [
+        "        *) opts=\"--help --version\" ;;",
+        "    esac",
+        "    if [[ \"$cur\" == -* ]]; then",
+        "        COMPREPLY=( $(compgen -W \"$opts\" -- \"$cur\") )",
+        "    else",
+        "        COMPREPLY=( $(compgen -f -- \"$cur\") )",
+        "    fi",
+        "}",
+        "complete -F _godot_asset_ledger godot-asset-ledger",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _zsh_escape(text: str) -> str:
+    return (text.replace("\\", "\\\\").replace("'", "'\\''")
+            .replace("[", "\\[").replace("]", "\\]")
+            .replace(":", "\\:"))
+
+
+def _zsh_completion(spec) -> str:
+    lines = [
+        "#compdef godot-asset-ledger",
+        "# godot-asset-ledger zsh completion.",
+        "# Install: godot-asset-ledger completion zsh > "
+        "\"${fpath[1]}/_godot-asset-ledger\"  (then restart zsh, or "
+        "run: autoload -Uz compinit && compinit)",
+        "_godot_asset_ledger() {",
+        "  local -a commands",
+        "  commands=(",
+    ]
+    for name, help_text, _options in spec:
+        lines.append(f"    '{name}:{_zsh_escape(help_text)}'")
+    lines += [
+        "  )",
+        "  if (( CURRENT == 2 )); then",
+        "    _describe 'command' commands",
+        "    return",
+        "  fi",
+        "  case $words[2] in",
+    ]
+    for name, _help, options in spec:
+        lines.append(f"    {name})")
+        lines.append("      _arguments \\")
+        specs = []
+        for flag, ohelp, choices, takes_value in options:
+            desc = _zsh_escape(ohelp)
+            if choices:
+                specs.append(f"'{flag}[{desc}]:value:"
+                             f"({' '.join(choices)})'")
+            elif takes_value:
+                specs.append(f"'{flag}[{desc}]:value:'")
+            else:
+                specs.append(f"'{flag}[{desc}]'")
+        specs.append("'*::file:_files'")
+        lines.append(" \\\n        ".join(
+            ["        " + s for s in specs]))
+        lines.append("      ;;")
+    lines += [
+        "  esac",
+        "}",
+        "_godot_asset_ledger \"$@\"",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+
+
+def _powershell_completion(spec) -> str:
+    lines = [
+        "# godot-asset-ledger PowerShell completion.",
+        "# Install: godot-asset-ledger completion powershell | "
+        "Out-String | Invoke-Expression",
+        "# (add that line to your $PROFILE to keep it).",
+        "$script:GodotAssetLedgerOptions = @{",
+    ]
+    for name, _help, options in spec:
+        opts = ", ".join(f"'{flag}'" for flag, _h, _c, _v in options)
+        lines.append(f"    '{name}' = @({opts})")
+    lines.append("}")
+    lines.append("$script:GodotAssetLedgerChoices = @{")
+    for name, _help, options in spec:
+        for flag, _ohelp, choices, _v in options:
+            if choices:
+                vals = ", ".join(f"'{c}'" for c in choices)
+                lines.append(f"    '{name}|{flag}' = @({vals})")
+    commands = ", ".join(f"'{name}'" for name, _h, _o in spec)
+    lines += [
+        "}",
+        "Register-ArgumentCompleter -CommandName godot-asset-ledger "
+        "-ScriptBlock {",
+        "    param($wordToComplete, $commandAst, $cursorPosition)",
+        "    $tokens = @($commandAst.CommandElements | "
+        "ForEach-Object { $_.ToString() })",
+        "    $previous = if ($tokens.Count -ge 2) "
+        "{ $tokens[$tokens.Count - 2] } else { '' }",
+        "    $choiceKey = \"$($tokens[1])|$previous\"",
+        "    if ($tokens.Count -ge 2 -and "
+        "$script:GodotAssetLedgerChoices.ContainsKey($choiceKey)) {",
+        "        $script:GodotAssetLedgerChoices[$choiceKey] | "
+        "Where-Object { $_ -like \"$wordToComplete*\" } | "
+        "ForEach-Object {",
+        "            [System.Management.Automation.CompletionResult]::"
+        "new($_, $_, 'ParameterValue', $_) }",
+        "        return",
+        "    }",
+        f"    $commands = @({commands}, '--help', '--version')",
+        "    if ($tokens.Count -le 2) {",
+        "        $commands | Where-Object { $_ -like "
+        "\"$wordToComplete*\" } | ForEach-Object {",
+        "            [System.Management.Automation.CompletionResult]::"
+        "new($_, $_, 'ParameterValue', $_) }",
+        "        return",
+        "    }",
+        "    $options = $script:GodotAssetLedgerOptions[$tokens[1]]",
+        "    if ($options) {",
+        "        $options | Where-Object { $_ -like "
+        "\"$wordToComplete*\" } | ForEach-Object {",
+        "            [System.Management.Automation.CompletionResult]::"
+        "new($_, $_, 'ParameterName', $_) }",
+        "    }",
+        "}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def cmd_completion(args) -> int:
+    spec = _completion_spec()
+    generators = {"bash": _bash_completion,
+                  "zsh": _zsh_completion,
+                  "powershell": _powershell_completion}
+    sys.stdout.write(generators[args.shell](spec))
+    return 0
 
 
 def _force_utf8_output() -> None:

@@ -77,8 +77,11 @@ python ../asset_ledger.py report .
 | `update <ruta>` | Cambia campos de una entrada registrada: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. Solo cambian las opciones indicadas; una cadena vacía (`''`) limpia un campo de texto. `--dry-run` informa sin escribir. |
 | `list [project]` | Lista las entradas registradas en una tabla, con el recuento mostrado/total. Los filtros se combinan: `--origin`, `--kind`, `--tool TEXTO` y `--license TEXTO` (subcadena sin distinción de mayúsculas), `--missing-license`, `--ai` (solo orígenes de IA). `--json` imprime `{count, total, entries}`. |
 | `stats [project]` | Muestra estadísticas del registro: número de entradas, distribución por origen/tipo/herramienta/licencia, proporción de IA, proporción editada por humanos y cobertura de archivos. Solo informativo (código 0 aunque la cobertura sea incompleta); `--json` para salida legible por máquina, `--exclude PATRÓN` como en `scan`. |
+| `completion bash\|zsh\|powershell` | Imprime un script de autocompletado para el shell elegido (comandos, opciones y valores). Las instrucciones de instalación están en el comentario inicial del script. |
 
 `--help` funciona en cada comando; `--version` muestra la versión.
+
+Los valores predeterminados opcionales pueden ir en `asset-ledger.config.json`, en la raíz del proyecto: `exclude` (lista de nombres de directorio/globs), `strict_license` (`true`/`false`, predeterminado de `scan`) y `report_format` (`md`, `html` o `json`, predeterminado de `report`). Las opciones de línea de comandos tienen prioridad, excepto `--exclude`, que se añade a la lista de la configuración. Las claves desconocidas o los tipos incorrectos son un error (código 2), no se ignoran en silencio.
 
 Los archivos de recursos se detectan por extensión: `png jpg jpeg webp
 svg tga bmp hdr exr` (textura), `glb gltf obj fbx stl dae` (modelo),

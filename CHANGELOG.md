@@ -5,6 +5,40 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-19
+
+First stable release. The ledger format (schema version 1), command
+set, and exit-code conventions are now considered stable; breaking
+changes will bump the major version.
+
+### Added
+
+- Optional `asset-ledger.config.json` in the project root for
+  defaults: `exclude` patterns, `strict_license`, and
+  `report_format`. Command-line options take precedence (`--exclude`
+  adds to the config list); unknown keys or wrong types are an
+  error (exit 2).
+- `completion bash|zsh|powershell` prints a shell completion script
+  generated from the command definitions, with install instructions
+  in its header comment.
+
+### Summary of the 1.0 feature set
+
+- Ledger commands: `init` (including `--scan` bootstrap), `add`
+  (files, folders, globs, `--from-csv`, `--from-attribution`),
+  `export-csv`, `remove`, `update`, `merge`, `diff`, `list`,
+  `stats`.
+- `scan` audit with text/JSON/GitHub Actions output, SPDX license
+  notation warnings (`--strict-license`), and known-problem
+  baselines (`--write-baseline` / `--baseline`).
+- `report` in Markdown (Steam AI-disclosure draft, credits, audit),
+  single-file HTML, or JSON.
+- Godot editor plugin (prototype) with Scan, Report, HTML Report,
+  Stats, and Add from the bottom panel.
+- Documentation in English, Korean, Japanese, Simplified Chinese,
+  and Spanish. Python standard library only; no account, cloud, or
+  telemetry.
+
 ## [0.9.0] - 2026-12-18
 
 ### Added

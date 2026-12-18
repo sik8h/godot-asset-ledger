@@ -74,8 +74,11 @@ python ../asset_ledger.py report .
 | `update <パス>` | 記録項目のフィールドを変更します: `--new-path`、`--kind`、`--origin`、`--tool`、`--model`、`--license`、`--credit`、`--source-url`、`--human-edited`/`--no-human-edited`、`--notes`。指定したオプションだけが変わり、空文字列（`''`）でテキストフィールドを空にできます。`--dry-run` は書き込まずに報告のみです。 |
 | `list [project]` | 記録済み項目を表で表示し、表示件数/総件数を示します。フィルタは組み合わせ可能です: `--origin`、`--kind`、`--tool テキスト` と `--license テキスト`（大文字小文字を区別しない部分文字列）、`--missing-license`、`--ai`（AI 由来のみ）。`--json` は `{count, total, entries}` を出力します。 |
 | `stats [project]` | 台帳の統計を表示: 項目数、由来・種類・ツール・ライセンス別の分布、AI 比率、人間編集の比率、ファイルカバレッジ。情報用なのでカバレッジ不足でも終了コード 0、`--json` は機械可読な出力、`--exclude パターン` は `scan` と同じです。 |
+| `completion bash\|zsh\|powershell` | 選択したシェル用の補完スクリプトを出力（コマンド・オプション・選択値）。インストール方法はスクリプト冒頭のコメントにあります。 |
 
 すべてのコマンドで `--help` が使え、`--version` でバージョンを表示します。
+
+任意のデフォルトはプロジェクトルートの `asset-ledger.config.json` に置けます: `exclude`（ディレクトリ名・glob のリスト）、`strict_license`（`true`/`false`、`scan` のデフォルト）、`report_format`（`md`・`html`・`json`、`report` のデフォルト）。コマンドラインオプションが優先されますが、`--exclude` は設定リストに追加されます。不明なキーや型の誤りは黙って無視せずエラー（終了コード 2）になります。
 
 アセットファイルは拡張子で検出します: `png jpg jpeg webp svg tga bmp hdr
 exr`（テクスチャ）、`glb gltf obj fbx stl dae`（モデル）、

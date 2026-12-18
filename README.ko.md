@@ -71,8 +71,11 @@ python ../asset_ledger.py report .
 | `update <경로>` | 기록 항목의 필드를 바꿉니다: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. 지정한 옵션만 바뀌고, 빈 문자열(`''`)을 주면 텍스트 필드가 비워집니다. `--dry-run`은 쓰지 않고 보고만 합니다. |
 | `list [project]` | 기록된 항목을 표로 표시하고 표시/전체 건수를 보여줍니다. 필터는 조합할 수 있습니다: `--origin`, `--kind`, `--tool 텍스트`와 `--license 텍스트`(대소문자 무시 부분 문자열), `--missing-license`, `--ai`(AI 출처만). `--json`은 `{count, total, entries}`를 출력합니다. |
 | `stats [project]` | 장부 통계 표시: 항목 수, 출처·종류·도구·라이선스별 분포, AI 비율, 인간 편집 비율, 파일 커버리지. 정보용이라 커버리지가 모자라도 종료코드 0이며, `--json`은 기계용 출력, `--exclude 패턴`은 `scan`과 같습니다. |
+| `completion bash\|zsh\|powershell` | 선택한 셸용 자동완성 스크립트 출력(명령·옵션·선택값). 설치 방법은 스크립트 맨 위 주석에 있습니다. |
 
 모든 명령에 `--help`가 있고, `--version`으로 버전을 봅니다.
+
+선택 기본값은 프로젝트 루트의 `asset-ledger.config.json`에 둘 수 있습니다: `exclude`(디렉터리 이름·glob 목록), `strict_license`(`true`/`false`, `scan` 기본값), `report_format`(`md`·`html`·`json`, `report` 기본값). 명령줄 옵션이 우선하되, `--exclude`는 설정 목록에 추가됩니다. 알 수 없는 키나 잘못된 타입은 조용히 무시하지 않고 오류(종료코드 2)입니다.
 
 에셋 파일은 확장자로 찾습니다: `png jpg jpeg webp svg tga bmp hdr exr`
 (텍스처), `glb gltf obj fbx stl dae`(모델), `wav ogg mp3 flac opus`(오디오),

@@ -72,8 +72,11 @@ python ../asset_ledger.py report .
 | `update <path>` | Change fields of a recorded entry: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. Only the options given change; an empty string (`''`) clears a text field. `--dry-run` reports without writing. |
 | `list [project]` | List recorded entries as a table, with a shown/total count. Filters combine: `--origin`, `--kind`, `--tool TEXT` and `--license TEXT` (case-insensitive substring), `--missing-license`, `--ai` (AI origins only). `--json` prints `{count, total, entries}`. |
 | `stats [project]` | Show ledger statistics: entry count, distribution by origin/kind/tool/license, AI share, human-edited share, and file coverage. Informational only (exit 0 even when coverage is incomplete); `--json` for machine-readable output, `--exclude PATTERN` as in `scan`. |
+| `completion bash\|zsh\|powershell` | Print a shell completion script for the chosen shell (commands, options, and choice values). Install instructions are in the script's header comment. |
 
 `--help` works on every command; `--version` prints the version.
+
+Optional defaults can live in `asset-ledger.config.json` in the project root: `exclude` (a list of directory names/globs), `strict_license` (`true`/`false`, the `scan` default), and `report_format` (`md`, `html`, or `json`, the `report` default). Command-line options take precedence, except `--exclude`, which adds to the config list. Unknown keys or wrong types are an error (exit 2) rather than being silently ignored.
 
 Asset files are detected by extension: `png jpg jpeg webp svg tga bmp hdr
 exr` (texture), `glb gltf obj fbx stl dae` (model), `wav ogg mp3 flac opus`

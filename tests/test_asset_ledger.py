@@ -2065,3 +2065,176 @@ class TestScanBaseline(LedgerTestCase):
         code, _out, _err = self.run_scan(
             "--baseline", str(self.baseline))
         self.assertEqual(code, 0)
+
+
+class TestCompletion(LedgerTestCase):
+    def run_completion(self, shell):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = al.main(["completion", shell])
+        return code, out.getvalue()
+
+    def test_bash_completion(self):
+        code, out = self.run_completion("bash")
+        self.assertEqual(code, 0)
+        self.assertIn("complete -F _godot_asset_ledger", out)
+        self.assertIn("Install:", out)
+        for command in ("init", "add", "scan", "report", "list",
+                        "completion"):
+            self.assertIn(command, out)
+        # Choice values are per command: --format differs.
+        self.assertIn('scan:--format) COMPREPLY=( $(compgen -W '
+                      '"text json github"', out)
+        self.assertIn('report:--format) COMPREPLY=( $(compgen -W '
+                      '"md html json"', out)
+        self.assertIn("--strict-license", out)
+        self.assertNotIn("--no-no-", out)
+
+    def test_zsh_completion(self):
+        code, out = self.run_completion("zsh")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("#compdef godot-asset-ledger"))
+        self.assertIn("Install:", out)
+        self.assertIn("'scan:", out)
+        self.assertIn("--origin", out)
+        self.assertIn("(ai-generated ai-assisted self-made "
+                      "third-party)", out)
+        self.assertNotIn("--no-no-", out)
+
+    def test_powershell_completion(self):
+        code, out = self.run_completion("powershell")
+        self.assertEqual(code, 0)
+        self.assertIn("Register-ArgumentCompleter", out)
+        self.assertIn("Install:", out)
+        self.assertIn("'scan|--format' = @('text', 'json', 'github')",
+                      out)
+        self.assertIn("'report|--format' = @('md', 'html', 'json')",
+                      out)
+        self.assertNotIn("--no-no-", out)
+
+    def test_completion_unknown_shell_rejected(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                al.main(["completion", "fish"])
+        self.assertEqual(ctx.exception.code, 2)
+
+
+class TestConfigFile(LedgerTestCase):
+    def write_config(self, data):
+        path = self.project / al.CONFIG_NAME
+        if isinstance(data, str):
+            path.write_text(data, encoding="utf-8")
+        else:
+            path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def run_cmd(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main([str(a) for a in args])
+        return code, out.getvalue(), err.getvalue()
+
+    def add_asset(self, rel, license_="MIT"):
+        self.write_asset(rel)
+        code = al.main(["add", rel, "--project", str(self.project),
+                        "--origin", "third-party",
+                        "--license", license_])
+        self.assertEqual(code, 0)
+
+    def test_scan_config_exclude_and_strict_license(self):
+        self.init()
+        self.add_asset("assets/hero.png", "MIT License")
+        self.write_asset("vendor/pack/unrecorded.png")
+        self.write_config({"exclude": ["vendor/**"],
+                           "strict_license": True})
+        code, out, _err = self.run_cmd("scan", self.project)
+        self.assertEqual(code, 1)
+        self.assertNotIn("vendor/pack/unrecorded.png", out)
+        self.assertIn("result: FAIL, 1 problem(s)", out)
+        # The CLI switch overrides the config default.
+        code, out, _err = self.run_cmd(
+            "scan", self.project, "--no-strict-license")
+        self.assertEqual(code, 0)
+        self.assertIn("1 license warning(s)", out)
+
+    def test_cli_strict_license_overrides_config_false(self):
+        self.init()
+        self.add_asset("assets/hero.png", "mit")
+        self.write_config({"strict_license": False})
+        code, _out, _err = self.run_cmd("scan", self.project)
+        self.assertEqual(code, 0)
+        code, _out, _err = self.run_cmd(
+            "scan", self.project, "--strict-license")
+        self.assertEqual(code, 1)
+
+    def test_cli_exclude_extends_config_exclude(self):
+        self.init()
+        self.write_asset("vendor/a.png")
+        self.write_asset("generated/b.png")
+        self.write_config({"exclude": ["vendor"]})
+        code, out, _err = self.run_cmd("scan", self.project)
+        self.assertEqual(code, 1)
+        self.assertNotIn("vendor/a.png", out)
+        self.assertIn("generated/b.png", out)
+        code, _out, _err = self.run_cmd(
+            "scan", self.project, "--exclude", "generated")
+        self.assertEqual(code, 0)
+
+    def test_report_config_format_and_cli_override(self):
+        self.init()
+        self.add_asset("assets/hero.png")
+        self.write_asset("vendor/unrecorded.png")
+        self.write_config({"exclude": ["vendor/**"],
+                           "report_format": "html"})
+        code, _out, _err = self.run_cmd("report", self.project)
+        self.assertEqual(code, 0)
+        self.assertTrue(
+            (self.project / "ASSET_LEDGER_REPORT.html").is_file())
+        self.assertFalse((self.project / "AUDIT.md").exists())
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json")
+        self.assertEqual(code, 0)
+        self.assertTrue(
+            (self.project / "ASSET_LEDGER_REPORT.json").is_file())
+
+    def test_stats_and_init_scan_use_config_exclude(self):
+        self.write_asset("assets/hero.png")
+        self.write_asset("vendor/pack/a.png")
+        self.write_config({"exclude": ["vendor/**"]})
+        code, _out, _err = self.run_cmd(
+            "init", self.project, "--scan")
+        self.assertEqual(code, 0)
+        self.assertEqual([e["path"] for e in self.ledger()["entries"]],
+                         ["assets/**"])
+        code, out, _err = self.run_cmd(
+            "stats", self.project, "--json")
+        self.assertEqual(code, 0)
+        stats = json.loads(out)
+        self.assertEqual(stats["asset_files_found"], 1)
+        self.assertEqual(stats["coverage"], 1.0)
+
+    def test_invalid_config_exit_2_with_clear_error(self):
+        self.init()
+        cases = [
+            ("{not json", "not valid JSON"),
+            ("[]", "top level must be a JSON object"),
+            ({"excludes": []}, "unknown key(s): excludes"),
+            ({"exclude": "vendor"}, "'exclude' must be a list"),
+            ({"exclude": [""]}, "'exclude' entries must be non-empty"),
+            ({"exclude": [123]}, "'exclude' entries must be non-empty"),
+            ({"exclude": ["a/**/**/**/**"]},
+             "invalid 'exclude' pattern"),
+            ({"strict_license": "yes"},
+             "'strict_license' must be true or false"),
+            ({"report_format": "pdf"},
+             "'report_format' must be one of: md, html, json"),
+        ]
+        for data, message in cases:
+            with self.subTest(data=data):
+                self.write_config(data)
+                code, _out, err = self.run_cmd("scan", self.project)
+                self.assertEqual(code, 2)
+                self.assertIn("invalid config file", err)
+                self.assertIn(al.CONFIG_NAME, err)
+                self.assertIn(message, err)
