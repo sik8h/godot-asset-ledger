@@ -5,6 +5,21 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-18
+
+### Added
+
+- `stats [project]` shows ledger statistics: entry count, distribution
+  by origin/kind/tool/license, AI share, human-edited share, and file
+  coverage. Informational only (exit 0 even when coverage is
+  incomplete); `--json` and `--exclude` supported.
+- `scan` now warns about license strings close to a known SPDX
+  identifier but not exact (e.g. `MIT License` -> `MIT`,
+  `CC BY` -> `CC-BY-4.0`), suggesting the standard spelling. Warnings
+  do not fail the scan by default; `--strict-license` counts them as
+  problems (exit 1). Reflected in text, JSON (`license_warnings`),
+  and GitHub (`::warning` / `::error`) output.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

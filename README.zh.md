@@ -62,10 +62,11 @@ python ../asset_ledger.py report .
 | `init [project]` | 创建空的 `asset-ledger.json`（`--force` 覆盖）。 |
 | `add <文件\|文件夹\|glob>...` | 记录素材。指定文件夹会添加其中全部素材文件；加 `--as-glob` 则记录为一条 `文件夹/**`。重复项会被跳过。`--from-csv 文件` 导入 `export-csv` 写出的 CSV 行（空单元格用其他 `add` 选项补齐）。`--from-attribution 文件` 从现有的 `ATTRIBUTION.md` 等 Markdown 表格（`File|Source|Author|License` 及其常见变体）导入记录；重复项会被跳过，无法解析的行会按行号报告，退出码为 1。 |
 | `export-csv [project]` | 将台账导出为 CSV 以便用电子表格编辑（`--out 文件`，默认 `asset-ledger.csv`，`-` 输出到标准输出）。可用 `add --from-csv` 重新导入。 |
-| `scan [project]` | 将项目与台账对照审计。发现问题退出码为 1。`--json` 输出机器可读结果，`--exclude 模式`（可重复）追加排除项。`--format github` 为 CI 输出 GitHub Actions `::error` 注释（每个问题一行）。 |
+| `scan [project]` | 将项目与台账对照审计。发现问题退出码为 1。`--json` 输出机器可读结果，`--exclude 模式`（可重复）追加排除项。`--format github` 为 CI 输出 GitHub Actions `::error` 注释（每个问题一行）。接近标准 SPDX 写法但不准确的许可证写法（例如 `MIT License`、`CC BY`）会产生警告并建议正确写法；加上 `--strict-license` 后这些警告计为问题（退出码 1）。 |
 | `report [project]` | 写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`（`--out 目录` 指定位置）。即使审计发现问题也会写出文件；有问题退出码为 1，通过为 0。指定 `--format html` 时，改为写出单个自包含文件 `ASSET_LEDGER_REPORT.html`（审计结果、条目列表和 AI 披露摘要；无外部资源），而不是三个 Markdown 文件。 |
 | `merge 其他台账` | 将另一个台账合并到本项目台账：新增路径会被添加，相同条目会被跳过，同一路径的冲突会被报告并保留现有条目（有冲突时退出码为 1）。`--dry-run` 只报告不写入；`--json` 输出机器可读结果。 |
 | `diff 其他台账` | 不写入地将另一个台账与本项目台账比较：显示仅在对方、仅在本方以及逐字段的变更。相同时退出码为 0，不同为 1；`--json` 输出机器可读结果。 |
+| `stats [project]` | 显示台账统计：条目数、按来源/种类/工具/许可证的分布、AI 占比、人工编辑占比和文件覆盖率。仅供参考（覆盖不全也退出码 0）；`--json` 输出机器可读结果，`--exclude 模式` 与 `scan` 相同。 |
 
 每个命令都支持 `--help`；`--version` 显示版本。
 

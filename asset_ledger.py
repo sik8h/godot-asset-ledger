@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import difflib
 import html
 import io
 import json
@@ -28,7 +29,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
 
@@ -711,6 +712,115 @@ def _attribution_entry(row: dict, defaults: dict) -> dict:
     )
 
 
+
+# Common SPDX license identifiers. A recorded license that is one of
+# these (or an AND/OR/WITH expression of them, or a LicenseRef-*)
+# needs no warning. Free-form wording ("Commercial use (tool terms)",
+# "All rights reserved (own work)", "Used with permission", ...) is
+# also fine: the ledger records what the terms are, and this tool
+# does not judge them. Only near-miss spellings of a known identifier
+# ("MIT License", "CC BY", "CC-BY 4.0", "mit") draw a warning with a
+# suggested canonical spelling, because those are usually typos that
+# later break license grouping in credits and disclosure drafts.
+SPDX_LICENSE_IDS = frozenset({
+    "0BSD", "MIT", "MIT-0", "ISC", "Zlib", "Unlicense", "BSL-1.0",
+    "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "MPL-2.0",
+    "EPL-1.0", "EPL-2.0", "EUPL-1.2", "OFL-1.1",
+    "GPL-2.0-only", "GPL-2.0-or-later",
+    "GPL-3.0-only", "GPL-3.0-or-later",
+    "LGPL-2.1-only", "LGPL-2.1-or-later",
+    "LGPL-3.0-only", "LGPL-3.0-or-later",
+    "AGPL-3.0-only", "AGPL-3.0-or-later",
+    "CC0-1.0", "CC-BY-3.0", "CC-BY-4.0",
+    "CC-BY-SA-3.0", "CC-BY-SA-4.0", "CC-BY-NC-4.0",
+    "CC-BY-NC-SA-4.0", "CC-BY-ND-4.0", "CC-BY-NC-ND-4.0",
+    "LicenseRef-Proprietary",
+})
+# Normalized spelling -> canonical identifier, for the near misses
+# that punctuation/case normalization alone cannot resolve.
+_LICENSE_ALIASES = {
+    "cc0": "CC0-1.0",
+    "cc-by": "CC-BY-4.0",
+    "cc-by-sa": "CC-BY-SA-4.0",
+    "cc-by-nc": "CC-BY-NC-4.0",
+    "cc-by-nc-sa": "CC-BY-NC-SA-4.0",
+    "cc-by-nd": "CC-BY-ND-4.0",
+    "cc-by-nc-nd": "CC-BY-NC-ND-4.0",
+    "apache": "Apache-2.0",
+    "apache2": "Apache-2.0",
+    "apache-2": "Apache-2.0",
+    "sil-ofl-1.1": "OFL-1.1",
+    "ofl": "OFL-1.1",
+    "bsd-2": "BSD-2-Clause",
+    "bsd-3": "BSD-3-Clause",
+    "mpl2": "MPL-2.0",
+    "mpl-2": "MPL-2.0",
+    "gpl-2": "GPL-2.0-only",
+    "gpl-3": "GPL-3.0-only",
+    "lgpl-2.1": "LGPL-2.1-only",
+    "lgpl-3": "LGPL-3.0-only",
+    "agpl-3": "AGPL-3.0-only",
+    "gplv2": "GPL-2.0-only",
+    "gplv3": "GPL-3.0-only",
+    "lgplv3": "LGPL-3.0-only",
+}
+# Wording that marks a deliberate free-form license statement rather
+# than an identifier typo; never warned about.
+_FREE_FORM_LICENSE_MARKERS = (
+    "all rights reserved", "proprietary", "commercial", "royalty",
+    "custom", "eula", "permission", "own work", "public domain",
+    "terms", "see ", "per ", "free for", "free to use",
+)
+
+
+def _normalize_license(value: str) -> str:
+    text = value.strip().casefold()
+    for suffix in (" license", " licence"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)].strip()
+    text = re.sub(r"[\s_]+", "-", text)
+    return re.sub(r"-+", "-", text).strip("-")
+
+
+def _is_spdx_expression(value: str) -> bool:
+    tokens = re.findall(r"[^\s()]+", value)
+    if not tokens:
+        return False
+    for token in tokens:
+        if token in ("AND", "OR", "WITH"):
+            continue
+        if token in SPDX_LICENSE_IDS or token.startswith("LicenseRef-"):
+            continue
+        return False
+    return True
+
+
+def license_suggestion(value: str):
+    """Canonical SPDX spelling for a near-miss license, else None.
+
+    None means "no warning": an exact identifier/expression, a
+    deliberate free-form statement, or wording too unlike any known
+    identifier to call a typo.
+    """
+    text = str(value).strip()
+    if not text or _is_spdx_expression(text):
+        return None
+    lowered = text.casefold()
+    if any(marker in lowered for marker in _FREE_FORM_LICENSE_MARKERS):
+        return None
+    normalized = _normalize_license(text)
+    if normalized in _LICENSE_ALIASES:
+        return _LICENSE_ALIASES[normalized]
+    by_folded = {i.casefold(): i for i in SPDX_LICENSE_IDS}
+    if normalized in by_folded:
+        return by_folded[normalized]
+    close = difflib.get_close_matches(
+        normalized, sorted(by_folded), n=1, cutoff=0.78)
+    if close:
+        return by_folded[close[0]]
+    return None
+
+
 # --------------------------------------------------------------------------
 # Audit
 # --------------------------------------------------------------------------
@@ -746,6 +856,15 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
     missing_license = [
         e["path"] for e in entries if not str(e.get("license", "")).strip()
     ]
+    license_warnings = []
+    for e in entries:
+        suggestion = license_suggestion(e.get("license", ""))
+        if suggestion:
+            license_warnings.append({
+                "path": e["path"],
+                "license": str(e.get("license", "")).strip(),
+                "suggestion": suggestion,
+            })
     missing_ai_info = [
         e["path"] for e in entries
         if e.get("origin") in AI_ORIGINS
@@ -789,19 +908,23 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
         "entries": len(entries),
         "unrecorded_files": unrecorded,
         "missing_license": missing_license,
+        "license_warnings": license_warnings,
         "missing_ai_info": missing_ai_info,
         "dangling_entries": dangling,
         "duplicate_entries": duplicate_entries,
     }
 
 
-def problem_count(result: dict) -> int:
-    return sum(
+def problem_count(result: dict, strict_license: bool = False) -> int:
+    total = sum(
         len(result[k])
         for k in ("unrecorded_files", "missing_license",
                   "missing_ai_info", "dangling_entries",
                   "duplicate_entries")
     )
+    if strict_license:
+        total += len(result.get("license_warnings", []))
+    return total
 
 
 # --------------------------------------------------------------------------
@@ -1058,7 +1181,7 @@ def _github_escape_property(value: str) -> str:
             .replace(",", "%2C"))
 
 
-def _print_github_scan(result) -> None:
+def _print_github_scan(result, strict_license: bool = False) -> None:
     """Print problems as GitHub Actions ::error workflow commands.
 
     One annotation per problem so failures show up inline on the
@@ -1073,13 +1196,27 @@ def _print_github_scan(result) -> None:
                 props.insert(0, f"file={_github_escape_property(path)}")
             message = _github_escape_data(template.format(path=path))
             print(f"::error {','.join(props)}::{message}")
-    total = problem_count(result)
+    warnings = result.get("license_warnings", [])
+    level = "error" if strict_license else "warning"
+    for warning in warnings:
+        props = [f"title={_github_escape_property('License spelling')}"]
+        if not is_glob(warning["path"]):
+            props.insert(
+                0, f"file={_github_escape_property(warning['path'])}")
+        message = _github_escape_data(
+            f"ledger entry {warning['path']} license "
+            f"{warning['license']!r} looks like a misspelling of "
+            f"{warning['suggestion']!r}")
+        print(f"::{level} {','.join(props)}::{message}")
+    total = problem_count(result, strict_license)
     if total == 0:
+        extra = (f", {len(warnings)} license warning(s)"
+                 if warnings else "")
         print("::notice title=Asset ledger scan::"
               "OK, no problems "
               f"({result['assets_found']} asset file(s), "
               f"{result['entries']} ledger entr"
-              f"{'y' if result['entries'] == 1 else 'ies'})")
+              f"{'y' if result['entries'] == 1 else 'ies'}{extra})")
 
 
 # --------------------------------------------------------------------------
@@ -1272,13 +1409,14 @@ def cmd_scan(args) -> int:
                 "--json cannot be combined with --format; "
                 "use --format json instead")
         fmt = "json"
+    strict = getattr(args, "strict_license", False)
     project = resolve_project(args.project)
     ledger = load_ledger(ledger_path(project, args.ledger))
     result = audit(project, ledger, args.exclude)
     if fmt == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))
     elif fmt == "github":
-        _print_github_scan(result)
+        _print_github_scan(result, strict)
     else:
         print(f"project: {project}")
         print(f"asset files found: {result['assets_found']}")
@@ -1292,10 +1430,123 @@ def cmd_scan(args) -> int:
                        result["dangling_entries"])
         _print_section("duplicate entries (same path recorded more "
                        "than once)", result["duplicate_entries"])
-        total = problem_count(result)
-        print("result: " + ("OK, no problems" if total == 0
-                            else f"FAIL, {total} problem(s)"))
-    return 1 if problem_count(result) else 0
+        warnings = result.get("license_warnings", [])
+        _print_section(
+            "license spelling warnings"
+            + ("" if strict else
+               " (not counted as problems; --strict-license fails)"),
+            [f"{w['path']}: {w['license']!r} "
+             f"— did you mean {w['suggestion']!r}?"
+             for w in warnings])
+        total = problem_count(result, strict)
+        if total == 0 and warnings:
+            print(f"result: OK, no problems "
+                  f"({len(warnings)} license warning(s))")
+        else:
+            print("result: " + ("OK, no problems" if total == 0
+                                else f"FAIL, {total} problem(s)"))
+    return 1 if problem_count(result, strict) else 0
+
+
+def _share(part: int, whole: int) -> float:
+    """part/whole as a 0..1 ratio; 0.0 when there is nothing to divide."""
+    return part / whole if whole else 0.0
+
+
+def _distribution(entries, field, blank_label):
+    """Count entries by a free-text field, most common first.
+
+    Blank values are grouped under ``blank_label`` so missing tools or
+    licenses stay visible instead of silently disappearing.
+    """
+    counts = defaultdict(int)
+    for e in entries:
+        value = str(e.get(field, "")).strip() or blank_label
+        counts[value] += 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def compute_stats(project: Path, ledger: dict, extra_excludes=()) -> dict:
+    """Aggregate ledger statistics; writes nothing.
+
+    Distributions by origin/kind include every known value (zero
+    counts included) so consumers see a stable shape; tool/license
+    are free text, so only values present appear, most common first,
+    with blanks grouped under a label. Coverage reuses the audit:
+    an asset file counts as recorded exactly when ``scan`` would not
+    report it as unrecorded.
+    """
+    entries = ledger["entries"]
+    total = len(entries)
+    ai_entries = [e for e in entries if e.get("origin") in AI_ORIGINS]
+    human_edited = [e for e in entries if e.get("human_edited")]
+    ai_human_edited = [e for e in ai_entries if e.get("human_edited")]
+    result = audit(project, ledger, extra_excludes)
+    assets_found = result["assets_found"]
+    unrecorded = len(result["unrecorded_files"])
+    recorded = assets_found - unrecorded
+    return {
+        "project": ledger.get("project", ""),
+        "entries": total,
+        "glob_entries": sum(1 for e in entries if is_glob(e["path"])),
+        "by_origin": {o: sum(1 for e in entries
+                              if e.get("origin") == o) for o in ORIGINS},
+        "by_kind": {k: sum(1 for e in entries
+                            if e.get("kind") == k) for k in KINDS},
+        "by_tool": _distribution(entries, "tool", "(not recorded)"),
+        "by_license": _distribution(entries, "license", "(empty)"),
+        "ai_entries": len(ai_entries),
+        "ai_share": _share(len(ai_entries), total),
+        "human_edited": len(human_edited),
+        "human_edited_share": _share(len(human_edited), total),
+        "ai_human_edited": len(ai_human_edited),
+        "ai_human_edited_share": _share(len(ai_human_edited),
+                                        len(ai_entries)),
+        "asset_files_found": assets_found,
+        "recorded_asset_files": recorded,
+        "unrecorded_asset_files": unrecorded,
+        "coverage": _share(recorded, assets_found),
+    }
+
+
+def _print_distribution(title, counts, total):
+    print(f"{title}:")
+    if not counts:
+        print("  (none)")
+        return
+    for value, count in counts.items():
+        print(f"  {value}: {count} ({_share(count, total):.1%})")
+
+
+def cmd_stats(args) -> int:
+    """Print ledger statistics. Informational: exit 0 even when
+    coverage is incomplete (use ``scan`` to gate on problems),
+    exit 2 on errors. Nothing is written."""
+    project = resolve_project(args.project)
+    ledger = load_ledger(ledger_path(project, args.ledger))
+    stats = compute_stats(project, ledger, args.exclude)
+    if args.json:
+        print(json.dumps(stats, ensure_ascii=False, indent=2))
+        return 0
+    total = stats["entries"]
+    print(f"project: {project}")
+    print(f"ledger entries: {total} "
+          f"({stats['glob_entries']} glob)")
+    _print_distribution("by origin", stats["by_origin"], total)
+    _print_distribution("by kind", stats["by_kind"], total)
+    _print_distribution("by tool", stats["by_tool"], total)
+    _print_distribution("by license", stats["by_license"], total)
+    print(f"AI entries: {stats['ai_entries']} "
+          f"({stats['ai_share']:.1%} of entries)")
+    print(f"human-edited entries: {stats['human_edited']} "
+          f"({stats['human_edited_share']:.1%} of entries; "
+          f"{stats['ai_human_edited']} of {stats['ai_entries']} AI "
+          f"entries, {stats['ai_human_edited_share']:.1%})")
+    print(f"asset files found: {stats['asset_files_found']}")
+    print(f"recorded asset files: {stats['recorded_asset_files']} "
+          f"({stats['coverage']:.1%} coverage, "
+          f"{stats['unrecorded_asset_files']} unrecorded)")
+    return 0
 
 
 # --------------------------------------------------------------------------
@@ -1816,6 +2067,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--json", action="store_true",
                         help="print the audit result as JSON "
                              "(same as --format json)")
+    p_scan.add_argument("--strict-license", action="store_true",
+                        help="count license spelling warnings (near-miss "
+                             "SPDX identifiers such as 'MIT License' or "
+                             "'CC BY') as problems; without this flag "
+                             "they are warnings only and the exit code "
+                             "stays 0. Free-form license wording is "
+                             "never warned about")
     p_scan.add_argument("--format", choices=("text", "json", "github"),
                         default="text",
                         help="text (default): human-readable summary; "
@@ -1880,6 +2138,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--json", action="store_true",
                         help="print the diff as JSON")
     p_diff.set_defaults(func=cmd_diff)
+
+    p_stats = sub.add_parser(
+        "stats", help="print ledger statistics: entry count, "
+                      "origin/kind/tool/license distribution, AI and "
+                      "human-edited share, asset-file coverage "
+                      "(informational, exit 0; writes nothing)")
+    common(p_stats)
+    p_stats.add_argument("--exclude", action="append", default=[],
+                         metavar="PATTERN",
+                         help="extra directory name or glob to exclude "
+                              "from the coverage count (repeatable; "
+                              ".godot/.git are always excluded)")
+    p_stats.add_argument("--json", action="store_true",
+                         help="print the statistics as JSON (shares "
+                              "and coverage as 0..1 ratios)")
+    p_stats.set_defaults(func=cmd_stats)
 
     return parser
 

@@ -1065,8 +1065,15 @@ class TestScanGithubFormat(LedgerTestCase):
         code, out = self.run_scan("--format", "github")
         self.assertEqual(code, 1)
         lines = out.strip().splitlines()
-        self.assertTrue(all(line.startswith("::error ")
+        # Problems are ::error; the two "CC0" entries also draw a
+        # license-spelling ::warning (suggesting CC0-1.0).
+        self.assertTrue(all(line.startswith(("::error ", "::warning "))
                             for line in lines))
+        self.assertIn(
+            "::warning file=assets/gone.glb,"
+            "title=License spelling::ledger entry assets/gone.glb "
+            "license 'CC0' looks like a misspelling of 'CC0-1.0'",
+            lines)
         self.assertIn(
             "::error file=assets/unrecorded.ogg,"
             "title=Unrecorded asset file::"
@@ -1282,6 +1289,120 @@ class TestMergeDiff(LedgerTestCase):
         self.assertEqual(code, 2)
 
 
+class TestStats(LedgerTestCase):
+    def entry(self, path, **kw):
+        base = {"path": path, "kind": "texture", "origin": "self-made",
+                "tool": "", "model": "", "license": "CC0-1.0",
+                "credit": "", "source_url": "", "human_edited": False,
+                "notes": ""}
+        base.update(kw)
+        return base
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+        # 4 asset files on disk; 3 recorded (one via glob), 1 not.
+        for rel in ("assets/hero.png", "assets/rock.png",
+                    "assets/tree.png", "assets/unrecorded.png",
+                    "assets/theme.ogg"):
+            self.write_asset(rel)
+        entries = [
+            self.entry("assets/hero.png", origin="ai-generated",
+                       tool="Tripo", model="v2", human_edited=True),
+            self.entry("assets/rock.png", origin="ai-assisted",
+                       tool="Tripo", model="v2"),
+            self.entry("assets/theme.ogg", kind="audio",
+                       origin="third-party", license="CC-BY 4.0"),
+            self.entry("assets/tree.png", license=""),
+        ]
+        (self.project / al.LEDGER_NAME).write_text(json.dumps(
+            {"schema_version": al.SCHEMA_VERSION, "project": "x",
+             "entries": entries}), encoding="utf-8")
+
+    def run_cmd(self, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = al.main(argv)
+        return code, out.getvalue()
+
+    def test_stats_json_distributions_and_shares(self):
+        code, out = self.run_cmd(
+            ["stats", str(self.project), "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["entries"], 4)
+        self.assertEqual(data["glob_entries"], 0)
+        self.assertEqual(data["by_origin"], {
+            "ai-generated": 1, "ai-assisted": 1,
+            "self-made": 1, "third-party": 1})
+        self.assertEqual(data["by_kind"]["texture"], 3)
+        self.assertEqual(data["by_kind"]["audio"], 1)
+        self.assertEqual(data["by_kind"]["model"], 0)
+        self.assertEqual(data["by_tool"],
+                         {"Tripo": 2, "(not recorded)": 2})
+        self.assertEqual(data["by_license"],
+                         {"CC0-1.0": 2, "CC-BY 4.0": 1, "(empty)": 1})
+        self.assertEqual(data["ai_entries"], 2)
+        self.assertEqual(data["ai_share"], 0.5)
+        self.assertEqual(data["human_edited"], 1)
+        self.assertEqual(data["human_edited_share"], 0.25)
+        self.assertEqual(data["ai_human_edited"], 1)
+        self.assertEqual(data["ai_human_edited_share"], 0.5)
+
+    def test_stats_coverage_counts_recorded_files(self):
+        code, out = self.run_cmd(
+            ["stats", str(self.project), "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["asset_files_found"], 5)
+        self.assertEqual(data["recorded_asset_files"], 4)
+        self.assertEqual(data["unrecorded_asset_files"], 1)
+        self.assertEqual(data["coverage"], 0.8)
+
+    def test_stats_text_output(self):
+        code, out = self.run_cmd(["stats", str(self.project)])
+        self.assertEqual(code, 0)
+        self.assertIn("ledger entries: 4 (0 glob)", out)
+        self.assertIn("ai-generated: 1 (25.0%)", out)
+        self.assertIn("AI entries: 2 (50.0% of entries)", out)
+        self.assertIn("80.0% coverage, 1 unrecorded", out)
+
+    def test_stats_glob_entry_covers_files(self):
+        entries = [self.entry("assets/**", origin="third-party")]
+        (self.project / al.LEDGER_NAME).write_text(json.dumps(
+            {"schema_version": al.SCHEMA_VERSION, "project": "x",
+             "entries": entries}), encoding="utf-8")
+        code, out = self.run_cmd(
+            ["stats", str(self.project), "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["glob_entries"], 1)
+        self.assertEqual(data["coverage"], 1.0)
+
+    def test_stats_empty_ledger_no_division_by_zero(self):
+        (self.project / al.LEDGER_NAME).write_text(json.dumps(
+            {"schema_version": al.SCHEMA_VERSION, "project": "x",
+             "entries": []}), encoding="utf-8")
+        code, out = self.run_cmd(
+            ["stats", str(self.project), "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["entries"], 0)
+        self.assertEqual(data["ai_share"], 0.0)
+        self.assertEqual(data["human_edited_share"], 0.0)
+        self.assertEqual(data["ai_human_edited_share"], 0.0)
+        self.assertEqual(data["by_tool"], {})
+        self.assertEqual(data["coverage"], 0.0)
+        code, out = self.run_cmd(["stats", str(self.project)])
+        self.assertEqual(code, 0)
+        self.assertIn("AI entries: 0 (0.0% of entries)", out)
+
+    def test_stats_missing_ledger_exit_2(self):
+        (self.project / al.LEDGER_NAME).unlink()
+        code, _out = self.run_cmd(["stats", str(self.project)])
+        self.assertEqual(code, 2)
+
+
 class TestEntryCountWording(unittest.TestCase):
     def test_singular_and_plural(self):
         self.assertEqual(al._entry_count(0), "0 entries")
@@ -1290,3 +1411,88 @@ class TestEntryCountWording(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLicenseWarnings(LedgerTestCase):
+    def run_scan(self, *extra):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = al.main(["scan", str(self.project), *extra])
+        return code, out.getvalue()
+
+    def add_with_license(self, rel, license_):
+        self.write_asset(rel)
+        code = al.main(["add", rel, "--project", str(self.project),
+                        "--origin", "third-party",
+                        "--license", license_])
+        self.assertEqual(code, 0)
+
+    def test_near_miss_spellings_warn_but_pass(self):
+        self.init()
+        self.add_with_license("assets/a.png", "MIT License")
+        self.add_with_license("assets/b.png", "CC BY")
+        self.add_with_license("assets/c.png", "CC-BY 4.0")
+        code, out = self.run_scan()
+        self.assertEqual(code, 0)
+        self.assertIn("license spelling warnings", out)
+        self.assertIn("did you mean 'MIT'?", out)
+        self.assertIn("did you mean 'CC-BY-4.0'?", out)
+        self.assertIn("result: OK, no problems "
+                      "(3 license warning(s))", out)
+
+    def test_strict_license_fails_on_warnings(self):
+        self.init()
+        self.add_with_license("assets/a.png", "mit")
+        code, out = self.run_scan("--strict-license")
+        self.assertEqual(code, 1)
+        self.assertIn("result: FAIL, 1 problem(s)", out)
+
+    def test_exact_ids_expressions_and_free_form_do_not_warn(self):
+        self.init()
+        for i, license_ in enumerate([
+                "MIT", "Apache-2.0", "CC0-1.0",
+                "MIT OR Apache-2.0", "LicenseRef-Proprietary",
+                "Commercial use (tool terms)",
+                "All rights reserved (own work)",
+                "Used with permission from the author",
+                "Free asset from Kenney"]):
+            self.add_with_license(f"assets/a{i}.png", license_)
+        code, out = self.run_scan("--strict-license")
+        self.assertEqual(code, 0)
+        self.assertIn("license spelling warnings", out)
+        self.assertIn("result: OK, no problems", out)
+        self.assertNotIn("did you mean", out)
+
+    def test_json_includes_license_warnings(self):
+        self.init()
+        self.add_with_license("assets/a.png", "SIL OFL 1.1")
+        code, out = self.run_scan("--format", "json")
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual(result["license_warnings"], [{
+            "path": "assets/a.png",
+            "license": "SIL OFL 1.1",
+            "suggestion": "OFL-1.1",
+        }])
+
+    def test_github_format_warning_and_strict_error(self):
+        self.init()
+        self.add_with_license("assets/a.png", "CC0")
+        code, out = self.run_scan("--format", "github")
+        self.assertEqual(code, 0)
+        self.assertIn("::warning file=assets/a.png,"
+                      "title=License spelling::", out)
+        self.assertIn("1 license warning(s)", out)
+        code, out = self.run_scan("--format", "github",
+                                  "--strict-license")
+        self.assertEqual(code, 1)
+        self.assertIn("::error file=assets/a.png,"
+                      "title=License spelling::", out)
+
+    def test_suggestion_unit_cases(self):
+        self.assertEqual(al.license_suggestion("Apache 2.0"),
+                         "Apache-2.0")
+        self.assertEqual(al.license_suggestion("GPLv3"),
+                         "GPL-3.0-only")
+        self.assertIsNone(al.license_suggestion(""))
+        self.assertIsNone(al.license_suggestion("BSD-3-Clause"))
