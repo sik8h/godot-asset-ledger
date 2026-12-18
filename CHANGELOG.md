@@ -5,6 +5,20 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-18
+
+### Added
+
+- `scan --write-baseline FILE` records the current problems as known
+  in a JSON baseline and exits 0. Later, `scan --baseline FILE`
+  reports known problems without failing, fails only on new problems
+  (exit 1), and reports disappeared problems as resolved. This works
+  with the text, JSON, and GitHub Actions output formats.
+- `report --format json` writes one `ASSET_LEDGER_REPORT.json` for
+  scripts and CI instead of the three Markdown files. It contains a
+  schema-versioned audit result, statistics, AI disclosure summary,
+  and the ledger entries.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

@@ -1042,6 +1042,114 @@ class TestHtmlReport(LedgerTestCase):
         self.assertEqual(ctx.exception.code, 2)
 
 
+class TestJsonReport(LedgerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.write_asset("assets/hero.png")
+        self.write_asset("assets/theme.ogg")
+        al.main(["add", "assets/hero.png", "--project", str(self.project),
+                 "--origin", "ai-generated", "--tool", "GenTool",
+                 "--model", "v1", "--license", "Commercial",
+                 "--human-edited"])
+        al.main(["add", "assets/theme.ogg", "--project", str(self.project),
+                 "--origin", "third-party", "--license", "CC-BY-4.0",
+                 "--credit", "Music by Example"])
+
+    def json_report(self):
+        return json.loads(
+            (self.project / al.JSON_REPORT_NAME).read_text(
+                encoding="utf-8"))
+
+    def test_json_single_file_with_all_sections(self):
+        code = al.main(["report", str(self.project), "--format", "json"])
+        self.assertEqual(code, 0)
+        data = self.json_report()
+        self.assertEqual(data["schema_version"],
+                         al.JSON_REPORT_SCHEMA_VERSION)
+        self.assertEqual(data["tool"],
+                         {"name": "godot-asset-ledger",
+                          "version": al.VERSION})
+        self.assertIn("generated_on", data)
+        self.assertIn("Not legal advice", data["disclaimer"])
+        audit = data["audit"]
+        self.assertTrue(audit["passed"])
+        self.assertEqual(audit["problem_count"], 0)
+        self.assertEqual(audit["assets_found"], 2)
+        self.assertEqual(audit["entries"], 2)
+        self.assertEqual(audit["unrecorded_files"], [])
+        stats = data["statistics"]
+        self.assertEqual(stats["entries"], 2)
+        self.assertEqual(stats["ai_entries"], 1)
+        self.assertEqual(stats["coverage"], 1.0)
+        ai = data["ai_disclosure"]
+        self.assertTrue(ai["has_ai_content"])
+        self.assertEqual(ai["total_ai_entries"], 1)
+        self.assertEqual(len(ai["groups"]), 1)
+        group = ai["groups"][0]
+        self.assertEqual(group["kind"], "texture")
+        self.assertEqual(group["tool"], "GenTool")
+        self.assertEqual(group["models"], ["v1"])
+        self.assertEqual(group["ai_generated"], 1)
+        self.assertEqual(group["ai_assisted"], 0)
+        self.assertEqual(group["human_edited"], 1)
+        self.assertEqual(group["paths"], ["assets/hero.png"])
+        self.assertIn("contentsurvey", ai["steam_content_survey_url"])
+        entries = data["entries"]
+        self.assertEqual([e["path"] for e in entries],
+                         ["assets/hero.png", "assets/theme.ogg"])
+        for entry in entries:
+            self.assertEqual(tuple(entry), al.ENTRY_FIELDS)
+        self.assertTrue(entries[0]["human_edited"])
+        self.assertFalse(entries[1]["human_edited"])
+        # Markdown/HTML outputs are not written in json mode.
+        for name in ("STEAM_AI_DISCLOSURE.md", "CREDITS.md", "AUDIT.md",
+                     al.HTML_REPORT_NAME):
+            self.assertFalse((self.project / name).exists(), name)
+
+    def test_json_fail_writes_file_and_exits_1(self):
+        self.write_asset("assets/unrecorded.png")
+        code = al.main(["report", str(self.project), "--format", "json"])
+        self.assertEqual(code, 1)
+        data = self.json_report()
+        self.assertFalse(data["audit"]["passed"])
+        self.assertEqual(data["audit"]["problem_count"], 1)
+        self.assertEqual(data["audit"]["unrecorded_files"],
+                         ["assets/unrecorded.png"])
+        self.assertEqual(data["statistics"]["unrecorded_asset_files"], 1)
+
+    def test_json_no_ai_entries(self):
+        data = self.ledger()
+        data["entries"] = [e for e in data["entries"]
+                           if e["origin"] not in al.AI_ORIGINS]
+        (self.project / al.LEDGER_NAME).write_text(
+            json.dumps(data), encoding="utf-8")
+        (self.project / "assets/hero.png").unlink()
+        self.assertEqual(
+            al.main(["report", str(self.project), "--format", "json"]), 0)
+        ai = self.json_report()["ai_disclosure"]
+        self.assertFalse(ai["has_ai_content"])
+        self.assertEqual(ai["total_ai_entries"], 0)
+        self.assertEqual(ai["groups"], [])
+
+    def test_json_out_dir_and_symlink_refusal(self):
+        out = self.project / "out"
+        code = al.main(["report", str(self.project), "--format", "json",
+                        "--out", str(out)])
+        self.assertEqual(code, 0)
+        self.assertTrue((out / al.JSON_REPORT_NAME).exists())
+        target = self.project / "elsewhere.json"
+        target.write_text("keep me", encoding="utf-8")
+        link = self.project / al.JSON_REPORT_NAME
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks not available")
+        code = al.main(["report", str(self.project), "--format", "json"])
+        self.assertEqual(code, 2)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep me")
+
+
 class TestScanGithubFormat(LedgerTestCase):
     def run_scan(self, *extra):
         out = io.StringIO()
@@ -1831,3 +1939,129 @@ class TestList(LedgerTestCase):
         code, _out, err = self.run_cmd(
             ["list", str(self.project / "nope")])
         self.assertEqual(code, 2)
+
+
+class TestScanBaseline(LedgerTestCase):
+    def run_scan(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main(["scan", str(self.project), *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def setUp(self):
+        super().setUp()
+        self.baseline = self.project / "baseline.json"
+        self.init()
+        self.write_asset("assets/known.png")  # unrecorded problem
+
+    def write_baseline(self, *extra):
+        code, out, _err = self.run_scan(
+            "--write-baseline", str(self.baseline), *extra)
+        self.assertEqual(code, 0)
+        return out
+
+    def test_write_baseline_records_problems_and_exits_0(self):
+        out = self.write_baseline()
+        self.assertIn("wrote baseline with 1 known problem(s)", out)
+        data = json.loads(self.baseline.read_text(encoding="utf-8"))
+        self.assertEqual(data["problems"], [
+            {"kind": "unrecorded_files", "path": "assets/known.png"}])
+
+    def test_known_problems_do_not_fail(self):
+        self.write_baseline()
+        code, out, _err = self.run_scan(
+            "--baseline", str(self.baseline))
+        self.assertEqual(code, 0)
+        self.assertIn("known problems (in baseline): 1", out)
+        self.assertIn("result: OK, no new problems", out)
+
+    def test_new_problem_fails(self):
+        self.write_baseline()
+        self.write_asset("assets/new.ogg")
+        code, out, _err = self.run_scan(
+            "--baseline", str(self.baseline))
+        self.assertEqual(code, 1)
+        self.assertIn("new problems (not in baseline): 1", out)
+        self.assertIn("unrecorded_files: assets/new.ogg", out)
+        self.assertIn("FAIL, 1 new problem(s)", out)
+
+    def test_resolved_problem_reported(self):
+        self.write_baseline()
+        al.main(["add", "assets/known.png", "--project",
+                 str(self.project), "--license", "MIT"])
+        code, out, _err = self.run_scan(
+            "--baseline", str(self.baseline))
+        self.assertEqual(code, 0)
+        self.assertIn("resolved problems", out)
+        self.assertIn("unrecorded_files: assets/known.png", out)
+        self.assertIn("1 resolved", out)
+
+    def test_baseline_json_structure(self):
+        self.write_baseline()
+        self.write_asset("assets/new.ogg")
+        code, out, _err = self.run_scan(
+            "--baseline", str(self.baseline), "--format", "json")
+        self.assertEqual(code, 1)
+        data = json.loads(out)
+        self.assertEqual(
+            [p["path"] for p in data["baseline"]["new_problems"]],
+            ["assets/new.ogg"])
+        self.assertEqual(
+            [p["path"] for p in data["baseline"]["known_problems"]],
+            ["assets/known.png"])
+        self.assertEqual(data["baseline"]["resolved_problems"], [])
+
+    def test_baseline_github_only_new_errors(self):
+        self.write_baseline()
+        self.write_asset("assets/new.ogg")
+        code, out, _err = self.run_scan(
+            "--baseline", str(self.baseline), "--format", "github")
+        self.assertEqual(code, 1)
+        errors = [ln for ln in out.splitlines()
+                  if ln.startswith("::error ")]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("assets/new.ogg", errors[0])
+        self.assertIn("1 known problem(s) in baseline", out)
+
+    def test_invalid_baseline_exit_2(self):
+        code, _out, err = self.run_scan(
+            "--baseline", str(self.project / "nope.json"))
+        self.assertEqual(code, 2)
+        self.assertIn("baseline file not found", err)
+        self.baseline.write_text('{"problems": [{"kind": "x"}]}',
+                                 encoding="utf-8")
+        code, _out, err = self.run_scan(
+            "--baseline", str(self.baseline))
+        self.assertEqual(code, 2)
+        self.assertIn("invalid baseline file", err)
+
+    def test_write_and_use_baseline_conflict_exit_2(self):
+        code, _out, err = self.run_scan(
+            "--write-baseline", str(self.baseline),
+            "--baseline", str(self.baseline))
+        self.assertEqual(code, 2)
+        self.assertIn("cannot be combined", err)
+
+    def test_license_warning_baseline_and_strict(self):
+        al.main(["add", "assets/known.png", "--project",
+                 str(self.project), "--license", "MIT License"])
+        self.write_baseline()
+        data = json.loads(self.baseline.read_text(encoding="utf-8"))
+        self.assertEqual(data["problems"][0]["kind"],
+                         "license_warning")
+        # Known warning: OK even under --strict-license.
+        code, _out, _err = self.run_scan(
+            "--baseline", str(self.baseline), "--strict-license")
+        self.assertEqual(code, 0)
+        # A changed misspelling is a new problem under strict.
+        al.main(["update", "assets/known.png", "--project",
+                 str(self.project), "--license", "CC BY"])
+        code, out, _err = self.run_scan(
+            "--baseline", str(self.baseline), "--strict-license")
+        self.assertEqual(code, 1)
+        self.assertIn("license_warning: assets/known.png", out)
+        # Without strict the new warning alone does not fail.
+        code, _out, _err = self.run_scan(
+            "--baseline", str(self.baseline))
+        self.assertEqual(code, 0)

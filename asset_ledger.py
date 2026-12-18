@@ -29,7 +29,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
 
@@ -1585,6 +1585,98 @@ def cmd_update(args) -> int:
     return 0
 
 
+
+# --------------------------------------------------------------------------
+# Scan baseline (known problems)
+# --------------------------------------------------------------------------
+
+_BASELINE_KINDS = ("unrecorded_files", "missing_license",
+                   "missing_ai_info", "dangling_entries",
+                   "duplicate_entries")
+
+
+def _problem_items(result: dict) -> list:
+    """Flatten an audit result into comparable problem items.
+
+    Each item is {"kind", "path"}; license spelling warnings also
+    carry the license text and suggestion so a changed misspelling
+    counts as a new problem, not the known one.
+    """
+    items = []
+    for kind in _BASELINE_KINDS:
+        for path in result[kind]:
+            items.append({"kind": kind, "path": path})
+    for warning in result.get("license_warnings", []):
+        items.append({"kind": "license_warning",
+                      "path": warning["path"],
+                      "license": warning["license"],
+                      "suggestion": warning["suggestion"]})
+    items.sort(key=lambda i: (i["kind"], i["path"],
+                              i.get("license", "")))
+    return items
+
+
+def _item_key(item: dict):
+    return (item["kind"], item["path"], item.get("license", ""),
+            item.get("suggestion", ""))
+
+
+def _failing_items(items, strict_license: bool) -> list:
+    """Items that fail the scan (warnings only under --strict-license)."""
+    return [i for i in items
+            if strict_license or i["kind"] != "license_warning"]
+
+
+def _write_baseline(path: Path, items) -> None:
+    data = {"schema_version": 1, "tool": "godot-asset-ledger",
+            "problems": items}
+    try:
+        write_text_no_symlink(
+            path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    except OSError as exc:
+        raise LedgerError(f"cannot write baseline: {path} ({exc})")
+
+
+def _load_baseline(path: Path) -> list:
+    if not path.is_file():
+        raise LedgerError(f"baseline file not found: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LedgerError(f"cannot read baseline: {path} ({exc})")
+    problems = data.get("problems") if isinstance(data, dict) else None
+    if not isinstance(problems, list) or any(
+            not isinstance(p, dict)
+            or p.get("kind") not in _BASELINE_KINDS + ("license_warning",)
+            or not isinstance(p.get("path"), str)
+            for p in problems):
+        raise LedgerError(
+            f"invalid baseline file: {path} "
+            f"(expected JSON with a 'problems' list of "
+            f"{{kind, path}} items; create one with "
+            f"scan --write-baseline)")
+    return problems
+
+
+def _baseline_diff(current, baseline):
+    """(new, known, resolved) problem items against the baseline."""
+    baseline_keys = {_item_key(p) for p in baseline}
+    current_keys = {_item_key(p) for p in current}
+    new = [p for p in current if _item_key(p) not in baseline_keys]
+    known = [p for p in current if _item_key(p) in baseline_keys]
+    resolved = [p for p in baseline if _item_key(p) not in current_keys]
+    resolved.sort(key=lambda i: (i["kind"], i["path"]))
+    return new, known, resolved
+
+
+def _describe_item(item: dict) -> str:
+    if item["kind"] == "license_warning":
+        return (f"license_warning: {item['path']}: "
+                f"{item.get('license', '')!r} "
+                f"— did you mean {item.get('suggestion', '')!r}?")
+    return f"{item['kind']}: {item['path']}"
+
+
 def cmd_scan(args) -> int:
     fmt = getattr(args, "format", "text")
     if getattr(args, "json", False):
@@ -1594,13 +1686,80 @@ def cmd_scan(args) -> int:
                 "use --format json instead")
         fmt = "json"
     strict = getattr(args, "strict_license", False)
+    write_baseline = getattr(args, "write_baseline", None)
+    baseline_file = getattr(args, "baseline", None)
+    if write_baseline and baseline_file:
+        raise LedgerError(
+            "--write-baseline and --baseline cannot be combined; "
+            "write the baseline first, then scan against it")
     project = resolve_project(args.project)
     ledger = load_ledger(ledger_path(project, args.ledger))
     result = audit(project, ledger, args.exclude)
+    if write_baseline:
+        items = _problem_items(result)
+        _write_baseline(Path(write_baseline), items)
+        if fmt == "json":
+            print(json.dumps(
+                {"baseline_written": write_baseline,
+                 "problems": items}, ensure_ascii=False, indent=2))
+        elif fmt == "github":
+            print("::notice title=Asset ledger baseline::"
+                  f"wrote {len(items)} known problem(s) to "
+                  f"{_github_escape_data(write_baseline)}")
+        else:
+            print(f"wrote baseline with {len(items)} known "
+                  f"problem(s): {write_baseline}")
+            print("future scans with --baseline fail only on new "
+                  "problems")
+        return 0
+    diff = None
+    if baseline_file:
+        diff = _baseline_diff(_problem_items(result),
+                              _load_baseline(Path(baseline_file)))
     if fmt == "json":
+        if diff is not None:
+            new, known, resolved = diff
+            result = dict(result)
+            result["baseline"] = {"new_problems": new,
+                                  "known_problems": known,
+                                  "resolved_problems": resolved}
         print(json.dumps(result, ensure_ascii=False, indent=2))
     elif fmt == "github":
-        _print_github_scan(result, strict)
+        if diff is not None:
+            new, known, resolved = diff
+            filtered = dict(result)
+            for kind in _BASELINE_KINDS:
+                filtered[kind] = [p["path"] for p in new
+                                  if p["kind"] == kind]
+            filtered["license_warnings"] = [
+                {"path": p["path"], "license": p.get("license", ""),
+                 "suggestion": p.get("suggestion", "")}
+                for p in new if p["kind"] == "license_warning"]
+            _print_github_scan(filtered, strict)
+            print("::notice title=Asset ledger baseline::"
+                  f"{len(known)} known problem(s) in baseline, "
+                  f"{len(resolved)} resolved since baseline")
+        else:
+            _print_github_scan(result, strict)
+    elif diff is not None:
+        new, known, resolved = diff
+        print(f"project: {project}")
+        print(f"asset files found: {result['assets_found']}")
+        print(f"ledger entries: {result['entries']}")
+        _print_section("new problems (not in baseline)",
+                       [_describe_item(p) for p in new])
+        _print_section("known problems (in baseline)",
+                       [_describe_item(p) for p in known])
+        _print_section("resolved problems (in baseline, gone now; "
+                       "consider refreshing the baseline)",
+                       [_describe_item(p) for p in resolved])
+        failing = _failing_items(new, strict)
+        if failing:
+            print(f"result: FAIL, {len(failing)} new problem(s) "
+                  f"({len(known)} known, {len(resolved)} resolved)")
+        else:
+            print(f"result: OK, no new problems "
+                  f"({len(known)} known, {len(resolved)} resolved)")
     else:
         print(f"project: {project}")
         print(f"asset files found: {result['assets_found']}")
@@ -1629,6 +1788,8 @@ def cmd_scan(args) -> int:
         else:
             print("result: " + ("OK, no problems" if total == 0
                                 else f"FAIL, {total} problem(s)"))
+    if diff is not None:
+        return 1 if _failing_items(diff[0], strict) else 0
     return 1 if problem_count(result, strict) else 0
 
 
@@ -2201,6 +2362,100 @@ def render_html_report(project: Path, ledger: dict, result: dict,
     return "\n".join(parts)
 
 
+JSON_REPORT_NAME = "ASSET_LEDGER_REPORT.json"
+
+# Version of the JSON report shape (not the tool version). Bump when
+# fields are removed or change meaning; adding fields keeps it.
+JSON_REPORT_SCHEMA_VERSION = 1
+
+
+def build_json_report(project: Path, ledger: dict, result: dict,
+                      stats: dict = None, generated_on=None) -> dict:
+    """Machine-readable report: audit, statistics, AI summary, entries.
+
+    One dict with a stable shape for scripts and CI dashboards.
+    ``stats`` may be passed in to avoid re-walking the project; when
+    omitted it is computed here.
+    """
+    if generated_on is None:
+        generated_on = date.today()
+    if stats is None:
+        stats = compute_stats(project, ledger)
+    entries = sorted(ledger["entries"], key=lambda e: e["path"])
+    total = problem_count(result)
+    groups = []
+    for (kind, tool), items in _group_ai_entries(entries).items():
+        groups.append({
+            "kind": kind,
+            "tool": tool,
+            "models": sorted({str(e.get("model", "")).strip()
+                              for e in items
+                              if str(e.get("model", "")).strip()}),
+            "items": len(items),
+            "ai_generated": sum(1 for e in items
+                                if e.get("origin") == "ai-generated"),
+            "ai_assisted": sum(1 for e in items
+                               if e.get("origin") == "ai-assisted"),
+            "human_edited": sum(1 for e in items
+                                if e.get("human_edited")),
+            "paths": sorted(e["path"] for e in items),
+        })
+    return {
+        "schema_version": JSON_REPORT_SCHEMA_VERSION,
+        "tool": {"name": "godot-asset-ledger", "version": VERSION},
+        "generated_on": generated_on.isoformat(),
+        "project": str(ledger.get("project") or project.name or project),
+        "disclaimer": (
+            "Not legal advice. This report was generated from the "
+            f"records in {LEDGER_NAME}; it reports what those records "
+            "say and does not verify that any recorded license is "
+            "genuine. Steam's rules change: always check the current "
+            "Steamworks Content Survey documentation before submitting."
+        ),
+        "audit": {
+            "passed": total == 0,
+            "problem_count": total,
+            "assets_found": result["assets_found"],
+            "entries": result["entries"],
+            "unrecorded_files": list(result["unrecorded_files"]),
+            "missing_license": list(result["missing_license"]),
+            "license_warnings": [dict(w)
+                                 for w in result["license_warnings"]],
+            "missing_ai_info": list(result["missing_ai_info"]),
+            "dangling_entries": list(result["dangling_entries"]),
+            "duplicate_entries": list(result["duplicate_entries"]),
+        },
+        "statistics": stats,
+        "ai_disclosure": {
+            "has_ai_content": bool(groups),
+            "total_ai_entries": sum(g["items"] for g in groups),
+            "groups": groups,
+            "steam_content_survey_url": STEAM_CONTENT_SURVEY_URL,
+            "confirm_before_submitting": [
+                "whether AI tools were used for store-page or "
+                "marketing materials",
+                "whether the game generates content with AI while it "
+                "runs (live-generated) and, if so, what guardrails "
+                "prevent illegal content",
+            ],
+        },
+        "entries": [
+            {field: (bool(e.get(field)) if field == "human_edited"
+                     else e.get(field, ""))
+             for field in ENTRY_FIELDS}
+            for e in entries
+        ],
+    }
+
+
+def render_json_report(project: Path, ledger: dict, result: dict,
+                       stats: dict = None, generated_on=None) -> str:
+    return json.dumps(
+        build_json_report(project, ledger, result, stats=stats,
+                          generated_on=generated_on),
+        ensure_ascii=False, indent=2) + "\n"
+
+
 def cmd_report(args) -> int:
     project = resolve_project(args.project)
     ledger = load_ledger(ledger_path(project, args.ledger))
@@ -2209,6 +2464,12 @@ def cmd_report(args) -> int:
     if getattr(args, "format", "md") == "html":
         outputs = {
             HTML_REPORT_NAME: render_html_report(project, ledger, result),
+        }
+    elif getattr(args, "format", "md") == "json":
+        outputs = {
+            JSON_REPORT_NAME: render_json_report(
+                project, ledger, result,
+                stats=compute_stats(project, ledger, args.exclude)),
         }
     else:
         outputs = {
@@ -2236,8 +2497,9 @@ def cmd_report(args) -> int:
             f"check that the directory is writable"
         )
     total = problem_count(result)
-    see = HTML_REPORT_NAME if getattr(args, "format", "md") == "html" \
-        else "AUDIT.md"
+    see = {"html": HTML_REPORT_NAME,
+           "json": JSON_REPORT_NAME}.get(
+               getattr(args, "format", "md"), "AUDIT.md")
     print(f"audit: {'PASS' if total == 0 else f'FAIL, {total} problem(s)'} "
           f"(see {see})")
     # Files are written either way; a failing audit still exits 1 so CI
@@ -2356,6 +2618,17 @@ def build_parser() -> argparse.ArgumentParser:
                              "json: audit result as JSON; github: "
                              "GitHub Actions ::error annotations, one "
                              "per problem, for CI")
+    p_scan.add_argument("--write-baseline", default=None, metavar="FILE",
+                        help="record the current problems as known in "
+                             "FILE (JSON) and exit 0; later scans with "
+                             "--baseline fail only on new problems")
+    p_scan.add_argument("--baseline", default=None, metavar="FILE",
+                        help="compare against a baseline written by "
+                             "--write-baseline: known problems are "
+                             "reported but do not fail the scan, new "
+                             "problems fail (exit 1), and problems "
+                             "that disappeared are reported as "
+                             "resolved")
     p_scan.set_defaults(func=cmd_scan)
 
     p_report = sub.add_parser(
@@ -2369,12 +2642,16 @@ def build_parser() -> argparse.ArgumentParser:
                           metavar="PATTERN",
                           help="extra directory name or glob to exclude "
                                "(repeatable)")
-    p_report.add_argument("--format", choices=("md", "html"), default="md",
+    p_report.add_argument("--format", choices=("md", "html", "json"),
+                          default="md",
                           help="md (default): STEAM_AI_DISCLOSURE.md, "
                                "CREDITS.md, AUDIT.md; html: one "
                                "self-contained ASSET_LEDGER_REPORT.html "
                                "with the audit, entry list, and AI "
-                               "disclosure summary")
+                               "disclosure summary; json: one "
+                               "ASSET_LEDGER_REPORT.json with the audit, "
+                               "statistics, AI disclosure summary, and "
+                               "entries for scripts and CI")
     p_report.set_defaults(func=cmd_report)
 
     p_merge = sub.add_parser(

@@ -62,8 +62,8 @@ python ../asset_ledger.py report .
 | `init [project]` | 创建空的 `asset-ledger.json`（`--force` 覆盖）。`--scan` 会按文件夹把项目资产文件分组为 glob 条目预先填充（来源 `third-party`、许可证留空、附待确认 TODO 备注）；`--exclude 模式` 与 `scan` 相同。 |
 | `add <文件\|文件夹\|glob>...` | 记录素材。指定文件夹会添加其中全部素材文件；加 `--as-glob` 则记录为一条 `文件夹/**`。重复项会被跳过。`--from-csv 文件` 导入 `export-csv` 写出的 CSV 行（空单元格用其他 `add` 选项补齐）。`--from-attribution 文件` 从现有的 `ATTRIBUTION.md` 等 Markdown 表格（`File|Source|Author|License` 及其常见变体）导入记录；重复项会被跳过，无法解析的行会按行号报告，退出码为 1。 |
 | `export-csv [project]` | 将台账导出为 CSV 以便用电子表格编辑（`--out 文件`，默认 `asset-ledger.csv`，`-` 输出到标准输出）。可用 `add --from-csv` 重新导入。 |
-| `scan [project]` | 将项目与台账对照审计。发现问题退出码为 1。`--json` 输出机器可读结果，`--exclude 模式`（可重复）追加排除项。`--format github` 为 CI 输出 GitHub Actions `::error` 注释（每个问题一行）。接近标准 SPDX 写法但不准确的许可证写法（例如 `MIT License`、`CC BY`）会产生警告并建议正确写法；加上 `--strict-license` 后这些警告计为问题（退出码 1）。 |
-| `report [project]` | 写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`（`--out 目录` 指定位置）。即使审计发现问题也会写出文件；有问题退出码为 1，通过为 0。指定 `--format html` 时，改为写出单个自包含文件 `ASSET_LEDGER_REPORT.html`（审计结果、条目列表和 AI 披露摘要；无外部资源），而不是三个 Markdown 文件。 |
+| `scan [project]` | 将项目与台账对照审计。发现问题退出码为 1。`--json` 输出机器可读结果，`--exclude 模式`（可重复）追加排除项。`--format github` 为 CI 输出 GitHub Actions `::error` 注释（每个问题一行）。接近标准 SPDX 写法但不准确的许可证写法（例如 `MIT License`、`CC BY`）会产生警告并建议正确写法；加上 `--strict-license` 后这些警告计为问题（退出码 1）。`--write-baseline 文件` 会把当前问题作为已知问题记录到 JSON 中，并以退出码 0 结束。之后使用 `--baseline 文件` 时，已知问题只报告而不导致失败，只有新问题会使退出码为 1，消失的问题会报告为已解决。 |
+| `report [project]` | 写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`（`--out 目录` 指定位置）。即使审计发现问题也会写出文件；有问题退出码为 1，通过为 0。指定 `--format html` 时，改为写出单个自包含文件 `ASSET_LEDGER_REPORT.html`（审计结果、条目列表和 AI 披露摘要；无外部资源），而不是三个 Markdown 文件。 指定 `--format json` 时，改为写出供脚本和 CI 使用的单个文件 `ASSET_LEDGER_REPORT.json`（带架构版本的审计结果、统计、AI 披露摘要和条目列表），而不是三个 Markdown 文件。 |
 | `merge 其他台账` | 将另一个台账合并到本项目台账：新增路径会被添加，相同条目会被跳过，同一路径的冲突会被报告并保留现有条目（有冲突时退出码为 1）。`--dry-run` 只报告不写入；`--json` 输出机器可读结果。 |
 | `diff 其他台账` | 不写入地将另一个台账与本项目台账比较：显示仅在对方、仅在本方以及逐字段的变更。相同时退出码为 0，不同为 1；`--json` 输出机器可读结果。 |
 | `remove <路径>...` | 按路径或 glob 删除已记录条目（优先精确匹配，否则不区分大小写）。台账中没有的路径会警告并使退出码为 1，但已记录的条目仍会被删除。`--dry-run` 只报告不写入。 |
