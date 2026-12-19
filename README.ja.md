@@ -33,7 +33,7 @@ python /path/to/asset_ledger.py init .
 python /path/to/asset_ledger.py add assets/textures --origin ai-generated \
     --tool Tripo --model v2.5 --license "Commercial use (tool terms)"
 python /path/to/asset_ledger.py add assets/music/theme.ogg \
-    --origin third-party --license "CC-BY 4.0" \
+    --origin third-party --license "CC-BY-4.0" \
     --credit "Music by Example" --source-url "https://example.com/theme"
 python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
     --license "All rights reserved (own work)"
@@ -66,19 +66,19 @@ python ../asset_ledger.py report .
 | `init [project]` | 空の `asset-ledger.json` を作成（`--force` で上書き）。`--scan` はプロジェクトのアセットファイルをフォルダ単位の glob 項目にまとめて事前に埋めます（由来 `third-party`、ライセンス空欄、確認用 TODO メモ）。`--exclude パターン` は `scan` と同じです。 |
 | `add <ファイル\|フォルダ\|glob>...` | アセットを記録。フォルダを指定すると中のアセットファイルをすべて追加し、`--as-glob` を付けると `フォルダ/**` の1件として記録します。重複はスキップされます。`--from-csv ファイル` は `export-csv` で書き出した CSV の行を取り込みます（空欄は他の `add` オプションで補完）。`--from-attribution ファイル` は、既存の `ATTRIBUTION.md` などの Markdown 表（`File|Source|Author|License` とその一般的な変形）から記録を取り込みます。重複はスキップされ、解釈できない行は行番号で報告されて終了コード 1 になります。 |
 | `export-csv [project]` | 台帳を表計算ソフト編集用の CSV に書き出し（`--out ファイル`、既定 `asset-ledger.csv`、`-` で標準出力）。`add --from-csv` で再取り込みできます。 |
-| `scan [project]` | プロジェクトと台帳を照合して監査。問題があれば終了コード 1。`--json` で機械可読な出力、`--exclude パターン`（繰り返し可）で追加の除外。`--format github` は CI 向けに GitHub Actions の `::error` 注釈を問題ごとに 1 行出力します。標準の SPDX 表記に近いが正確でないライセンス表記（例: `MIT License`、`CC BY`）は正しい表記を提案する警告を出し、`--strict-license` を付けるとその警告を問題として数え終了コード 1 になります。`--write-baseline ファイル` は現在の問題を既知の問題として JSON に記録し、終了コード 0 で終わります。その後 `--baseline ファイル` を使うと、既知の問題は報告のみで失敗せず、新しい問題だけが終了コード 1 になり、消えた問題は解決済みとして報告されます。 |
-| `report [project]` | `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し（`--out フォルダ` で出力先を指定）。監査で問題が見つかってもファイルは書き出され、問題があれば終了コード 1、合格すれば 0。`--format html` を指定すると、Markdown 3 ファイルの代わりに、監査結果・項目一覧・AI 開示の要約を含む単一ファイル `ASSET_LEDGER_REPORT.html`（外部リソースなし）を書き出します。`--format json` を指定すると、Markdown 3 ファイルの代わりに、スクリプトと CI 向けの単一ファイル `ASSET_LEDGER_REPORT.json`（スキーマバージョン付きの監査結果・統計・AI 開示の要約・項目一覧）を書き出します。 |
+| `scan [project]` | プロジェクトと台帳を照合して監査。問題があれば終了コード 1。`--json` で機械可読な出力、`--exclude パターン`（繰り返し可）で追加の除外。`--format github` は CI 向けに GitHub Actions の `::error` 注釈を問題ごとに 1 行出力します。標準の SPDX 表記に近いが正確でないライセンス表記（例: `MIT License`、`CC BY`）は正しい表記を提案する警告を出し、`--strict-license` を付けるとその警告を問題として数え終了コード 1 になります。`--write-baseline ファイル` は現在の問題を既知の問題として JSON に記録し、終了コード 0 で終わります。その後 `--baseline ファイル` を使うと、既知の問題は報告のみで失敗せず、新しい問題だけが終了コード 1 になり、消えた問題は解決済みとして報告されます。 ファイルはあるがアセットファイルがない glob 項目は警告のみです（失敗にはなりません。`--json` の `empty_entries`、GitHub 形式の `::warning`、ベースラインにも記録）。ヘッダーはプロジェクトのフォルダ名のみを表示し、`--show-path` でフルパス、`--no-show-path` で設定より優先してフォルダ名のみを表示します。 |
+| `report [project]` | `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し（`--out フォルダ` で出力先を指定）。監査で問題が見つかってもファイルは書き出され、問題があれば終了コード 1、合格すれば 0。`--format html` を指定すると、Markdown 3 ファイルの代わりに、監査結果・項目一覧・AI 開示の要約を含む単一ファイル `ASSET_LEDGER_REPORT.html`（外部リソースなし）を書き出します。`--format json` を指定すると、Markdown 3 ファイルの代わりに、スクリプトと CI 向けの単一ファイル `ASSET_LEDGER_REPORT.json`（スキーマバージョン付きの監査結果・統計・AI 開示の要約・項目一覧）を書き出します。 `--no-notes` は全形式で台帳メモを省略し、付けない場合は TODO マーカーのあるメモに stderr 警告を出します。glob 項目は実際のファイル数を併記し、`kind: mixed` 項目は拡張子による種類分布の推定を併記します。 |
 | `merge 他の台帳` | 別の台帳をこのプロジェクトの台帳にマージします。新しいパスは追加され、同一の項目はスキップされ、同じパスの競合は報告されて既存の項目が保持されます（競合があれば終了コード 1）。`--dry-run` は書き込まずに報告のみ、`--json` は機械可読な出力です。 |
 | `diff 他の台帳` | 書き込まずに別の台帳とこのプロジェクトの台帳を比較します。相手にのみある項目、こちらにのみある項目、フィールドごとの変更を表示します。同一なら終了コード 0、異なれば 1、`--json` は機械可読な出力です。 |
 | `remove <パス>...` | パスまたは glob で記録項目を削除します（完全一致を優先し、なければ大文字小文字を区別しません）。台帳にないパスは警告され終了コード 1 になりますが、記録済みの項目は削除されます。`--dry-run` は書き込まずに報告のみです。 |
 | `update <パス>` | 記録項目のフィールドを変更します: `--new-path`、`--kind`、`--origin`、`--tool`、`--model`、`--license`、`--credit`、`--source-url`、`--human-edited`/`--no-human-edited`、`--notes`。指定したオプションだけが変わり、空文字列（`''`）でテキストフィールドを空にできます。`--dry-run` は書き込まずに報告のみです。 |
 | `list [project]` | 記録済み項目を表で表示し、表示件数/総件数を示します。フィルタは組み合わせ可能です: `--origin`、`--kind`、`--tool テキスト` と `--license テキスト`（大文字小文字を区別しない部分文字列）、`--missing-license`、`--ai`（AI 由来のみ）。`--json` は `{count, total, entries}` を出力します。 |
-| `stats [project]` | 台帳の統計を表示: 項目数、由来・種類・ツール・ライセンス別の分布、AI 比率、人間編集の比率、ファイルカバレッジ。情報用なのでカバレッジ不足でも終了コード 0、`--json` は機械可読な出力、`--exclude パターン` は `scan` と同じです。 |
+| `stats [project]` | 台帳の統計を表示: 項目数、由来・種類・ツール・ライセンス別の分布、AI 比率、人間編集の比率、ファイルカバレッジ。情報用なのでカバレッジ不足でも終了コード 0、`--json` は機械可読な出力、`--exclude パターン` は `scan` と同じです。 割合は項目基準とファイル基準の両方を表示し（`--json` の `by_file`、`ai_files`、`ai_file_share`）、種類別分布にもファイル基準（`by_kind_files`）があり `mixed` 項目を推定種類に分割します。 |
 | `completion bash\|zsh\|powershell` | 選択したシェル用の補完スクリプトを出力（コマンド・オプション・選択値）。インストール方法はスクリプト冒頭のコメントにあります。 |
 
 すべてのコマンドで `--help` が使え、`--version` でバージョンを表示します。
 
-任意のデフォルトはプロジェクトルートの `asset-ledger.config.json` に置けます: `exclude`（ディレクトリ名・glob のリスト）、`strict_license`（`true`/`false`、`scan` のデフォルト）、`report_format`（`md`・`html`・`json`、`report` のデフォルト）。コマンドラインオプションが優先されますが、`--exclude` は設定リストに追加されます。不明なキーや型の誤りは黙って無視せずエラー（終了コード 2）になります。
+任意のデフォルトはプロジェクトルートの `asset-ledger.config.json` に置けます: `exclude`（ディレクトリ名・glob のリスト）、`strict_license`（`true`/`false`、`scan` のデフォルト）、`report_format`（`md`・`html`・`json`、`report` のデフォルト）。コマンドラインオプションが優先されますが、`--exclude` は設定リストに追加されます。不明なキーや型の誤りは黙って無視せずエラー（終了コード 2）になります。 `show_path`（`true`/`false`）は `scan`/`stats` のヘッダーにフォルダ名の代わりにプロジェクトのフルパスを表示するかを決めます。
 
 アセットファイルは拡張子で検出します: `png jpg jpeg webp svg tga bmp hdr
 exr`（テクスチャ）、`glb gltf obj fbx stl dae`（モデル）、
@@ -86,6 +86,97 @@ exr`（テクスチャ）、`glb gltf obj fbx stl dae`（モデル）、
 `.godot/` と `.git/` はスキャンから常に除外されます。
 `--exclude` にスラッシュのない名前（例: `--exclude vendor`）を指定すると、
 深さに関係なくその名前のフォルダを除外するため、`a/vendor/` も除外されます。
+
+### 実行例
+
+同梱の `example-project/`（項目6件、アセットファイル6件）の実際の出力です。問題がなければ終了コード0、未記録ファイルを1件追加した同じプロジェクトは終了コード1となり、記録するまでCIが失敗します。
+
+```console
+$ godot-asset-ledger scan example-project
+project: example-project
+asset files found: 6
+ledger entries: 6
+unrecorded asset files: 0
+entries with empty license: 0
+AI entries missing tool or model: 0
+entries pointing at missing files: 0
+duplicate entries (same path recorded more than once): 0
+entries matching no asset files (warnings, not counted as problems): 0
+license spelling warnings (not counted as problems; --strict-license fails): 0
+result: OK, no problems
+```
+
+```console
+$ godot-asset-ledger scan example-fail
+project: example-fail
+asset files found: 7
+ledger entries: 6
+unrecorded asset files: 1
+  - assets/textures/unrecorded.png
+entries with empty license: 0
+AI entries missing tool or model: 0
+entries pointing at missing files: 0
+duplicate entries (same path recorded more than once): 0
+entries matching no asset files (warnings, not counted as problems): 0
+license spelling warnings (not counted as problems; --strict-license fails): 0
+result: FAIL, 1 problem(s)
+```
+
+```console
+$ godot-asset-ledger stats example-project
+project: example-project
+ledger entries: 6 (0 glob)
+by origin:
+  ai-generated: 2 (33.3%) (by files: 2, 33.3%)
+  ai-assisted: 1 (16.7%) (by files: 1, 16.7%)
+  self-made: 1 (16.7%) (by files: 1, 16.7%)
+  third-party: 2 (33.3%) (by files: 2, 33.3%)
+by kind:
+  texture: 3 (50.0%)
+  model: 1 (16.7%)
+  audio: 1 (16.7%)
+  font: 1 (16.7%)
+  text: 0 (0.0%)
+  localization: 0 (0.0%)
+  other: 0 (0.0%)
+  mixed: 0 (0.0%)
+by tool:
+  (not recorded): 3 (50.0%)
+  ExampleGen: 2 (33.3%)
+  ExampleGen3D: 1 (16.7%)
+by license:
+  Commercial use (tool terms): 3 (50.0%)
+  All rights reserved (own work): 1 (16.7%)
+  CC-BY-4.0: 1 (16.7%)
+  OFL-1.1: 1 (16.7%)
+AI entries: 3 (50.0% of entries; by files: 3, 50.0% of asset files)
+human-edited entries: 1 (16.7% of entries; 1 of 3 AI entries, 33.3%)
+asset files found: 6
+recorded asset files: 6 (100.0% coverage, 0 unrecorded)
+```
+
+```console
+$ godot-asset-ledger list --ai example-project
+path                        kind     origin        tool          model  license
+--------------------------  -------  ------------  ------------  -----  ---------------------------
+assets/models/crate.glb     model    ai-generated  ExampleGen3D  v2.5   Commercial use (tool terms)
+assets/textures/ground.jpg  texture  ai-assisted   ExampleGen    v1     Commercial use (tool terms)
+assets/textures/hero.png    texture  ai-generated  ExampleGen    v1     Commercial use (tool terms)
+3 entries of 6 entries shown
+```
+
+`report` は `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し、開示文の下書きの貼り付け用ブロックは次のとおりです:
+
+```text
+This game contains content created with the help of AI tools that ships with the game and is consumed by players, in the following areas:
+
+- model assets (1 recorded item(s): 1 AI-generated), created with the help of ExampleGen3D (model(s): v2.5).
+- texture assets (2 recorded item(s): 1 AI-generated, 1 AI-assisted), created with the help of ExampleGen (model(s): v1); 1 item(s) were further edited by a human before shipping.
+
+All content created with the help of AI tools was reviewed by the developer before release and follows the same content rules as the rest of the game.
+
+The game contains no illegal or infringing content, and its store page and marketing materials accurately represent the game.
+```
 
 ## 台帳の形式
 

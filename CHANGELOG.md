@@ -5,6 +5,52 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-19
+
+### Added
+
+- AI disclosure reports now show how many real files a glob entry
+  covers ("1 recorded item(s), covering 174 file(s)") in the
+  Markdown draft, as a Files column in the HTML summary, and as
+  `file_count` in the JSON report's AI groups.
+- `report --no-notes` omits ledger notes from all report formats.
+  Without it, notes containing TODO/확인 필요 markers print a
+  warning to stderr so internal working notes do not leak into a
+  shared report unnoticed.
+- `stats` now also reports file-basis shares next to the
+  entry-basis ones: the by-origin distribution gains
+  "(by files: N, P%)" and the AI line gains the AI file count and
+  share of asset files. `--json` adds `by_file`, `ai_files`, and
+  `ai_file_share`.
+- `scan` warns about glob entries that match files but no asset
+  files (`empty_entries` in JSON, `::warning` in GitHub format,
+  recorded in baselines as known/resolved). Warnings never fail
+  the scan; a glob matching nothing at all is still a dangling
+  entry, and `kind: text` globs are exempt.
+- `kind: mixed` entries now carry an estimated kind breakdown
+  (by matched file extension) in reports and statistics: the
+  Markdown disclosure adds "estimated kind breakdown by file
+  extension: texture 3, model 2, audio 1", the HTML summary
+  labels the kind cell the same way, the JSON report's AI groups
+  gain `kind_breakdown`, and `stats` gains a file-basis by-kind
+  distribution (`by_kind_files` in `--json`) that splits mixed
+  entries into their estimated areas. The ledger data itself is
+  unchanged; single-kind entries render exactly as before.
+- `scan`/`stats` headers now print only the project folder name
+  instead of the absolute path, so output pasted into CI logs or
+  posts does not leak local paths. `--show-path` (or the new
+  config key `show_path`) restores the full path;
+  `--no-show-path` overrides the config.
+
+### Changed
+
+- The example project's license strings now use exact SPDX
+  spellings (`CC-BY-4.0`, `OFL-1.1`), so its `scan` passes with
+  zero license warnings. All five READMEs gained an example-output
+  section with real `scan` (pass and fail), `stats`, and
+  `list --ai` output from the example project, plus the
+  paste-ready disclosure block `report` generates for it.
+
 ## [1.0.0] - 2026-12-19
 
 First stable release. The ledger format (schema version 1), command

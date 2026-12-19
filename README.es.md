@@ -35,7 +35,7 @@ python /path/to/asset_ledger.py init .
 python /path/to/asset_ledger.py add assets/textures --origin ai-generated \
     --tool Tripo --model v2.5 --license "Commercial use (tool terms)"
 python /path/to/asset_ledger.py add assets/music/theme.ogg \
-    --origin third-party --license "CC-BY 4.0" \
+    --origin third-party --license "CC-BY-4.0" \
     --credit "Music by Example" --source-url "https://example.com/theme"
 python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
     --license "All rights reserved (own work)"
@@ -69,19 +69,19 @@ python ../asset_ledger.py report .
 | `init [project]` | Crea un `asset-ledger.json` vacío (`--force` para sobrescribir). `--scan` lo prellena desde los archivos de recursos del proyecto, agrupados por carpeta como entradas glob (origen `third-party`, licencia en blanco, notas TODO por revisar); `--exclude PATRÓN` como en `scan`. |
 | `add <archivo\|carpeta\|glob>...` | Registra recursos. Una carpeta añade todos los archivos de recursos que contiene; `--as-glob` la registra como una sola entrada `carpeta/**`. Los duplicados se omiten. `--from-csv ARCHIVO` importa filas de un CSV escrito por `export-csv` (las celdas vacías se completan con las demás opciones de `add`). `--from-attribution ARCHIVO` importa registros desde una tabla Markdown existente, como un `ATTRIBUTION.md` (`File|Source|Author|License` y variantes habituales); los duplicados se omiten y las filas que no se pueden interpretar se informan por número de línea, con código de salida 1. |
 | `export-csv [project]` | Exporta el registro a CSV para editarlo en una hoja de cálculo (`--out ARCHIVO`, por defecto `asset-ledger.csv`; `-` para la salida estándar). Se reimporta con `add --from-csv`. |
-| `scan [project]` | Audita el proyecto contra el registro. Código de salida 1 si encuentra problemas. `--json` para salida legible por máquina, `--exclude PATRÓN` (repetible) para exclusiones extra. `--format github` imprime anotaciones `::error` de GitHub Actions (una por problema) para CI. Las licencias cercanas a un identificador SPDX conocido pero no exactas (p. ej. `MIT License`, `CC BY`) generan un aviso con la grafía sugerida; `--strict-license` cuenta esos avisos como problemas (código de salida 1). `--write-baseline ARCHIVO` registra los problemas actuales como conocidos en JSON y termina con código de salida 0; después, `--baseline ARCHIVO` informa de los problemas conocidos sin hacer fallar la auditoría, solo falla con problemas nuevos (código de salida 1) e informa de los problemas desaparecidos como resueltos. |
-| `report [project]` | Escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` (`--out DIR` para elegir dónde). Los archivos se escriben aunque la auditoría falle; código de salida 1 si hay problemas, 0 si pasa. Con `--format html` escribe un único archivo autocontenido `ASSET_LEDGER_REPORT.html` (auditoría, lista de entradas y resumen de divulgación de IA; sin recursos externos) en lugar de los tres archivos Markdown. Con `--format json` escribe un único archivo `ASSET_LEDGER_REPORT.json` (auditoría con versión de esquema, estadísticas, resumen de divulgación de IA y lista de entradas) para scripts y CI, en lugar de los tres archivos Markdown. |
+| `scan [project]` | Audita el proyecto contra el registro. Código de salida 1 si encuentra problemas. `--json` para salida legible por máquina, `--exclude PATRÓN` (repetible) para exclusiones extra. `--format github` imprime anotaciones `::error` de GitHub Actions (una por problema) para CI. Las licencias cercanas a un identificador SPDX conocido pero no exactas (p. ej. `MIT License`, `CC BY`) generan un aviso con la grafía sugerida; `--strict-license` cuenta esos avisos como problemas (código de salida 1). `--write-baseline ARCHIVO` registra los problemas actuales como conocidos en JSON y termina con código de salida 0; después, `--baseline ARCHIVO` informa de los problemas conocidos sin hacer fallar la auditoría, solo falla con problemas nuevos (código de salida 1) e informa de los problemas desaparecidos como resueltos. Las entradas glob que coinciden con archivos pero ningún archivo de recurso producen una advertencia (nunca un fallo; `empty_entries` en `--json`, `::warning` en formato GitHub, registrado en las líneas base). El encabezado muestra solo el nombre de la carpeta del proyecto; `--show-path` muestra la ruta completa y `--no-show-path` anula la configuración. |
+| `report [project]` | Escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` (`--out DIR` para elegir dónde). Los archivos se escriben aunque la auditoría falle; código de salida 1 si hay problemas, 0 si pasa. Con `--format html` escribe un único archivo autocontenido `ASSET_LEDGER_REPORT.html` (auditoría, lista de entradas y resumen de divulgación de IA; sin recursos externos) en lugar de los tres archivos Markdown. Con `--format json` escribe un único archivo `ASSET_LEDGER_REPORT.json` (auditoría con versión de esquema, estadísticas, resumen de divulgación de IA y lista de entradas) para scripts y CI, en lugar de los tres archivos Markdown. `--no-notes` omite las notas del registro en todos los formatos; sin él, las notas con marcas TODO imprimen una advertencia en stderr. Las entradas glob muestran cuántos archivos reales cubren, y las entradas `kind: mixed` muestran una distribución estimada por tipo según la extensión. |
 | `merge OTRO_REGISTRO` | Fusiona otro registro en el de este proyecto: las rutas nuevas se añaden, las entradas idénticas se omiten y los conflictos de la misma ruta se informan conservando la entrada existente (código de salida 1 si hay algún conflicto). `--dry-run` informa sin escribir; `--json` para salida legible por máquina. |
 | `diff OTRO_REGISTRO` | Compara otro registro con el de este proyecto sin escribir: entradas solo en el otro, solo en este y cambios campo a campo. Código de salida 0 si son idénticos, 1 si difieren; `--json` para salida legible por máquina. |
 | `remove <ruta>...` | Elimina entradas registradas por ruta o glob (coincidencia exacta o, en su defecto, sin distinguir mayúsculas). Las rutas que no están en el registro generan un aviso (código de salida 1), pero las registradas se eliminan igualmente. `--dry-run` informa sin escribir. |
 | `update <ruta>` | Cambia campos de una entrada registrada: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. Solo cambian las opciones indicadas; una cadena vacía (`''`) limpia un campo de texto. `--dry-run` informa sin escribir. |
 | `list [project]` | Lista las entradas registradas en una tabla, con el recuento mostrado/total. Los filtros se combinan: `--origin`, `--kind`, `--tool TEXTO` y `--license TEXTO` (subcadena sin distinción de mayúsculas), `--missing-license`, `--ai` (solo orígenes de IA). `--json` imprime `{count, total, entries}`. |
-| `stats [project]` | Muestra estadísticas del registro: número de entradas, distribución por origen/tipo/herramienta/licencia, proporción de IA, proporción editada por humanos y cobertura de archivos. Solo informativo (código 0 aunque la cobertura sea incompleta); `--json` para salida legible por máquina, `--exclude PATRÓN` como en `scan`. |
+| `stats [project]` | Muestra estadísticas del registro: número de entradas, distribución por origen/tipo/herramienta/licencia, proporción de IA, proporción editada por humanos y cobertura de archivos. Solo informativo (código 0 aunque la cobertura sea incompleta); `--json` para salida legible por máquina, `--exclude PATRÓN` como en `scan`. Las proporciones se muestran por entradas y por archivos (`by_file`, `ai_files`, `ai_file_share` en `--json`), y la distribución por tipo también tiene versión por archivos (`by_kind_files`) que divide las entradas `mixed` por tipo estimado. |
 | `completion bash\|zsh\|powershell` | Imprime un script de autocompletado para el shell elegido (comandos, opciones y valores). Las instrucciones de instalación están en el comentario inicial del script. |
 
 `--help` funciona en cada comando; `--version` muestra la versión.
 
-Los valores predeterminados opcionales pueden ir en `asset-ledger.config.json`, en la raíz del proyecto: `exclude` (lista de nombres de directorio/globs), `strict_license` (`true`/`false`, predeterminado de `scan`) y `report_format` (`md`, `html` o `json`, predeterminado de `report`). Las opciones de línea de comandos tienen prioridad, excepto `--exclude`, que se añade a la lista de la configuración. Las claves desconocidas o los tipos incorrectos son un error (código 2), no se ignoran en silencio.
+Los valores predeterminados opcionales pueden ir en `asset-ledger.config.json`, en la raíz del proyecto: `exclude` (lista de nombres de directorio/globs), `strict_license` (`true`/`false`, predeterminado de `scan`) y `report_format` (`md`, `html` o `json`, predeterminado de `report`). Las opciones de línea de comandos tienen prioridad, excepto `--exclude`, que se añade a la lista de la configuración. Las claves desconocidas o los tipos incorrectos son un error (código 2), no se ignoran en silencio. `show_path` (`true`/`false`) define si los encabezados de `scan`/`stats` muestran la ruta completa del proyecto en lugar de solo el nombre de la carpeta.
 
 Los archivos de recursos se detectan por extensión: `png jpg jpeg webp
 svg tga bmp hdr exr` (textura), `glb gltf obj fbx stl dae` (modelo),
@@ -89,6 +89,97 @@ svg tga bmp hdr exr` (textura), `glb gltf obj fbx stl dae` (modelo),
 `.git/` siempre se excluyen de los escaneos. Un patrón `--exclude` sin
 barra (p. ej. `--exclude vendor`) coincide con ese nombre a cualquier
 profundidad, así que también excluye `a/vendor/`.
+
+### Ejemplo de salida
+
+Salida real del `example-project/` incluido (6 entradas, 6 archivos de recursos). Una auditoría sin problemas termina con código 0; el mismo proyecto con un archivo sin registrar añadido termina con código 1, así que CI falla hasta registrarlo.
+
+```console
+$ godot-asset-ledger scan example-project
+project: example-project
+asset files found: 6
+ledger entries: 6
+unrecorded asset files: 0
+entries with empty license: 0
+AI entries missing tool or model: 0
+entries pointing at missing files: 0
+duplicate entries (same path recorded more than once): 0
+entries matching no asset files (warnings, not counted as problems): 0
+license spelling warnings (not counted as problems; --strict-license fails): 0
+result: OK, no problems
+```
+
+```console
+$ godot-asset-ledger scan example-fail
+project: example-fail
+asset files found: 7
+ledger entries: 6
+unrecorded asset files: 1
+  - assets/textures/unrecorded.png
+entries with empty license: 0
+AI entries missing tool or model: 0
+entries pointing at missing files: 0
+duplicate entries (same path recorded more than once): 0
+entries matching no asset files (warnings, not counted as problems): 0
+license spelling warnings (not counted as problems; --strict-license fails): 0
+result: FAIL, 1 problem(s)
+```
+
+```console
+$ godot-asset-ledger stats example-project
+project: example-project
+ledger entries: 6 (0 glob)
+by origin:
+  ai-generated: 2 (33.3%) (by files: 2, 33.3%)
+  ai-assisted: 1 (16.7%) (by files: 1, 16.7%)
+  self-made: 1 (16.7%) (by files: 1, 16.7%)
+  third-party: 2 (33.3%) (by files: 2, 33.3%)
+by kind:
+  texture: 3 (50.0%)
+  model: 1 (16.7%)
+  audio: 1 (16.7%)
+  font: 1 (16.7%)
+  text: 0 (0.0%)
+  localization: 0 (0.0%)
+  other: 0 (0.0%)
+  mixed: 0 (0.0%)
+by tool:
+  (not recorded): 3 (50.0%)
+  ExampleGen: 2 (33.3%)
+  ExampleGen3D: 1 (16.7%)
+by license:
+  Commercial use (tool terms): 3 (50.0%)
+  All rights reserved (own work): 1 (16.7%)
+  CC-BY-4.0: 1 (16.7%)
+  OFL-1.1: 1 (16.7%)
+AI entries: 3 (50.0% of entries; by files: 3, 50.0% of asset files)
+human-edited entries: 1 (16.7% of entries; 1 of 3 AI entries, 33.3%)
+asset files found: 6
+recorded asset files: 6 (100.0% coverage, 0 unrecorded)
+```
+
+```console
+$ godot-asset-ledger list --ai example-project
+path                        kind     origin        tool          model  license
+--------------------------  -------  ------------  ------------  -----  ---------------------------
+assets/models/crate.glb     model    ai-generated  ExampleGen3D  v2.5   Commercial use (tool terms)
+assets/textures/ground.jpg  texture  ai-assisted   ExampleGen    v1     Commercial use (tool terms)
+assets/textures/hero.png    texture  ai-generated  ExampleGen    v1     Commercial use (tool terms)
+3 entries of 6 entries shown
+```
+
+`report` escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md`; el bloque listo para pegar del borrador de divulgación dice:
+
+```text
+This game contains content created with the help of AI tools that ships with the game and is consumed by players, in the following areas:
+
+- model assets (1 recorded item(s): 1 AI-generated), created with the help of ExampleGen3D (model(s): v2.5).
+- texture assets (2 recorded item(s): 1 AI-generated, 1 AI-assisted), created with the help of ExampleGen (model(s): v1); 1 item(s) were further edited by a human before shipping.
+
+All content created with the help of AI tools was reviewed by the developer before release and follows the same content rules as the rest of the game.
+
+The game contains no illegal or infringing content, and its store page and marketing materials accurately represent the game.
+```
 
 ## Formato del registro
 

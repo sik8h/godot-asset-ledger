@@ -8,7 +8,7 @@ a three-asset project (`assets/textures/hero.png`,
 ```markdown
 | File | Source | Author | License |
 | --- | --- | --- | --- |
-| assets/models/crate.glb | https://example.com/crate | Example Artist | CC-BY 4.0 |
+| assets/models/crate.glb | https://example.com/crate | Example Artist | CC-BY-4.0 |
 | assets/audio/theme.ogg | https://example.com/theme | Example Composer | CC0 1.0 |
 ```
 
@@ -68,7 +68,7 @@ audit: PASS (see AUDIT.md)
 $ python asset_ledger.py export-csv . --out -
 path,kind,origin,tool,model,license,credit,source_url,human_edited,notes
 assets/audio/theme.ogg,audio,third-party,,,CC0 1.0,Example Composer,https://example.com/theme,false,
-assets/models/crate.glb,model,third-party,,,CC-BY 4.0,Example Artist,https://example.com/crate,false,
+assets/models/crate.glb,model,third-party,,,CC-BY-4.0,Example Artist,https://example.com/crate,false,
 assets/textures/hero.png,texture,ai-generated,ExampleGen,v1,Commercial use (tool terms),,,false,
 # exit code 0
 ```

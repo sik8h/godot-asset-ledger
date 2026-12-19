@@ -29,12 +29,13 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
 CONFIG_NAME = "asset-ledger.config.json"
 REPORT_FORMATS = ("md", "html", "json")
-CONFIG_KEYS = ("exclude", "strict_license", "report_format")
+CONFIG_KEYS = ("exclude", "strict_license", "report_format",
+               "show_path")
 
 ASSET_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".webp", ".svg", ".tga", ".bmp",  # textures / images
@@ -906,6 +907,55 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
             duplicate_entries |= spellings
     duplicate_entries = sorted(duplicate_entries)
 
+    # Matched asset-file count per entry path, so reports can say how
+    # many real files a glob entry covers (one "recorded item" may be
+    # hundreds of shipped files). Exact entries count 1 when the file
+    # is a scanned asset, else 0.
+    assets_set = set(assets)
+    assets_folded = {a.casefold() for a in assets}
+    entry_file_counts = {}
+    # Estimated kind breakdown for kind=mixed entries: the ledger
+    # records one "mixed" item, but the disclosure should still say
+    # which areas ship (models vs textures vs audio). Estimated from
+    # matched asset extensions only; the ledger itself is unchanged.
+    entry_kind_breakdowns = {}
+    for e in entries:
+        path = e["path"]
+        if path in entry_file_counts:
+            continue
+        if is_glob(path):
+            matched = [a for a in assets
+                       if glob_res[path].match(a)
+                       or glob_res_folded[path].match(a)]
+        elif path in assets_set:
+            matched = [path]
+        elif path.casefold() in assets_folded:
+            matched = [a for a in assets
+                       if a.casefold() == path.casefold()][:1]
+        else:
+            matched = []
+        entry_file_counts[path] = len(matched)
+        if e.get("kind") == "mixed" and matched:
+            breakdown = defaultdict(int)
+            for a in matched:
+                breakdown[detect_kind(a)] += 1
+            entry_kind_breakdowns[path] = {
+                k: breakdown[k] for k in KINDS if breakdown.get(k)}
+
+    # Glob entries that match files but no asset files (e.g. a
+    # downloads/ folder holding only notes): probably a placeholder
+    # that records nothing shipped. Warning only, never a problem.
+    # A glob matching nothing at all stays a dangling entry above,
+    # and kind=text globs legitimately cover non-asset text files.
+    dangling_set = set(dangling)
+    empty_entries = [
+        e["path"] for e in entries
+        if is_glob(e["path"])
+        and entry_file_counts.get(e["path"], 0) == 0
+        and e["path"] not in dangling_set
+        and e.get("kind") != "text"
+    ]
+
     return {
         "assets_found": len(assets),
         "entries": len(entries),
@@ -915,6 +965,9 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
         "missing_ai_info": missing_ai_info,
         "dangling_entries": dangling,
         "duplicate_entries": duplicate_entries,
+        "empty_entries": empty_entries,
+        "entry_file_counts": entry_file_counts,
+        "entry_kind_breakdowns": entry_kind_breakdowns,
     }
 
 
@@ -949,8 +1002,10 @@ def load_config(project: Path) -> dict:
     """Load optional defaults from ``asset-ledger.config.json``.
 
     Supported keys are ``exclude`` (a list of directory names/globs),
-    ``strict_license`` (a boolean scan default), and
-    ``report_format`` (``md``, ``html``, or ``json``). Unknown keys
+    ``strict_license`` (a boolean scan default),
+    ``report_format`` (``md``, ``html``, or ``json``), and
+    ``show_path`` (a boolean: print the full project path instead of
+    just the folder name in scan/stats output). Unknown keys
     and wrong types are errors rather than being silently ignored, so
     a typo cannot quietly disable a default the user meant to set.
     Command-line options take precedence over these defaults.
@@ -958,7 +1013,7 @@ def load_config(project: Path) -> dict:
     path = project / CONFIG_NAME
     if not path.exists():
         return {"exclude": [], "strict_license": None,
-                "report_format": None}
+                "report_format": None, "show_path": None}
     if not path.is_file():
         raise _config_error(path, "config path is not a file")
     try:
@@ -1009,9 +1064,29 @@ def load_config(project: Path) -> dict:
             path, "'report_format' must be one of: "
                   + ", ".join(REPORT_FORMATS))
 
+    show_path = data.get("show_path")
+    if show_path is not None and not isinstance(show_path, bool):
+        raise _config_error(path, "'show_path' must be true or false")
+
     return {"exclude": normalized_exclude,
             "strict_license": strict_license,
-            "report_format": report_format}
+            "report_format": report_format,
+            "show_path": show_path}
+
+
+def _project_label(project: Path, show_path: bool) -> str:
+    """Project header for text output.
+
+    Folder name only by default, so scan/stats output pasted into CI
+    logs or forum posts does not leak the local absolute path;
+    ``--show-path`` (or config ``show_path``) prints the full path.
+    """
+    return str(project) if show_path else (project.name or str(project))
+
+
+def _resolve_show_path(args, config: dict) -> bool:
+    cli = getattr(args, "show_path", None)
+    return cli if cli is not None else bool(config.get("show_path"))
 
 
 def _configured_excludes(config: dict, cli_excludes=()) -> list:
@@ -1339,10 +1414,20 @@ def _print_github_scan(result, strict_license: bool = False) -> None:
             f"{warning['license']!r} looks like a misspelling of "
             f"{warning['suggestion']!r}")
         print(f"::{level} {','.join(props)}::{message}")
+    empty = result.get("empty_entries", [])
+    for path in empty:
+        message = _github_escape_data(
+            f"ledger entry {path} matches no asset files")
+        print("::warning title=Empty ledger entry::" + message)
     total = problem_count(result, strict_license)
     if total == 0:
-        extra = (f", {len(warnings)} license warning(s)"
-                 if warnings else "")
+        notes = []
+        if warnings:
+            notes.append(f"{len(warnings)} license warning(s)")
+        if empty:
+            notes.append(f"{len(empty)} empty entr"
+                         f"{'y' if len(empty) == 1 else 'ies'}")
+        extra = (", " + ", ".join(notes)) if notes else ""
         print("::notice title=Asset ledger scan::"
               "OK, no problems "
               f"({result['assets_found']} asset file(s), "
@@ -1685,7 +1770,7 @@ def cmd_update(args) -> int:
 
 _BASELINE_KINDS = ("unrecorded_files", "missing_license",
                    "missing_ai_info", "dangling_entries",
-                   "duplicate_entries")
+                   "duplicate_entries", "empty_entries")
 
 
 def _problem_items(result: dict) -> list:
@@ -1697,7 +1782,7 @@ def _problem_items(result: dict) -> list:
     """
     items = []
     for kind in _BASELINE_KINDS:
-        for path in result[kind]:
+        for path in result.get(kind, []):
             items.append({"kind": kind, "path": path})
     for warning in result.get("license_warnings", []):
         items.append({"kind": "license_warning",
@@ -1715,9 +1800,15 @@ def _item_key(item: dict):
 
 
 def _failing_items(items, strict_license: bool) -> list:
-    """Items that fail the scan (warnings only under --strict-license)."""
+    """Items that fail the scan.
+
+    License warnings fail only under --strict-license; empty-entry
+    warnings never fail (they are recorded in baselines so they can
+    be tracked as known/resolved, like license warnings).
+    """
     return [i for i in items
-            if strict_license or i["kind"] != "license_warning"]
+            if i["kind"] != "empty_entries"
+            and (strict_license or i["kind"] != "license_warning")]
 
 
 def _write_baseline(path: Path, items) -> None:
@@ -1786,6 +1877,7 @@ def cmd_scan(args) -> int:
             "write the baseline first, then scan against it")
     project = resolve_project(args.project)
     config = load_config(project)
+    show_path = _resolve_show_path(args, config)
     cli_strict = getattr(args, "strict_license", None)
     strict = cli_strict if cli_strict is not None else bool(
         config["strict_license"])
@@ -1840,7 +1932,7 @@ def cmd_scan(args) -> int:
             _print_github_scan(result, strict)
     elif diff is not None:
         new, known, resolved = diff
-        print(f"project: {project}")
+        print(f"project: {_project_label(project, show_path)}")
         print(f"asset files found: {result['assets_found']}")
         print(f"ledger entries: {result['entries']}")
         _print_section("new problems (not in baseline)",
@@ -1858,7 +1950,7 @@ def cmd_scan(args) -> int:
             print(f"result: OK, no new problems "
                   f"({len(known)} known, {len(resolved)} resolved)")
     else:
-        print(f"project: {project}")
+        print(f"project: {_project_label(project, show_path)}")
         print(f"asset files found: {result['assets_found']}")
         print(f"ledger entries: {result['entries']}")
         _print_section("unrecorded asset files", result["unrecorded_files"])
@@ -1870,6 +1962,10 @@ def cmd_scan(args) -> int:
                        result["dangling_entries"])
         _print_section("duplicate entries (same path recorded more "
                        "than once)", result["duplicate_entries"])
+        _print_section(
+            "entries matching no asset files "
+            "(warnings, not counted as problems)",
+            result.get("empty_entries", []))
         warnings = result.get("license_warnings", [])
         _print_section(
             "license spelling warnings"
@@ -1879,9 +1975,18 @@ def cmd_scan(args) -> int:
              f"— did you mean {w['suggestion']!r}?"
              for w in warnings])
         total = problem_count(result, strict)
-        if total == 0 and warnings:
-            print(f"result: OK, no problems "
-                  f"({len(warnings)} license warning(s))")
+        empty = result.get("empty_entries", [])
+        if total == 0 and (warnings or empty):
+            notes = []
+            if warnings:
+                notes.append(f"{len(warnings)} license warning(s)")
+            if empty:
+                notes.append(
+                    f"{len(empty)} entr"
+                    f"{'y' if len(empty) == 1 else 'ies'} matching "
+                    f"no asset files")
+            print("result: OK, no problems ("
+                  + ", ".join(notes) + ")")
         else:
             print("result: " + ("OK, no problems" if total == 0
                                 else f"FAIL, {total} problem(s)"))
@@ -1927,6 +2032,25 @@ def compute_stats(project: Path, ledger: dict, extra_excludes=()) -> dict:
     assets_found = result["assets_found"]
     unrecorded = len(result["unrecorded_files"])
     recorded = assets_found - unrecorded
+    # File-basis counts: one glob entry may cover hundreds of files,
+    # so entry shares alone misstate e.g. how much of the shipped
+    # game is AI-made. Overlapping entries count a file once per
+    # covering entry (the ledger, not the disk, is the unit here).
+    file_counts = result.get("entry_file_counts", {})
+    by_file = {o: sum(file_counts.get(e["path"], 0) for e in entries
+                      if e.get("origin") == o) for o in ORIGINS}
+    ai_files = sum(by_file[o] for o in AI_ORIGINS)
+    # File-basis kind distribution: declared kind per entry, except
+    # kind=mixed entries split by their estimated extension
+    # breakdown, so "mixed" does not hide which areas ship.
+    breakdowns = result.get("entry_kind_breakdowns", {})
+    by_kind_files = {k: 0 for k in KINDS}
+    for e in entries:
+        if e.get("kind") == "mixed" and e["path"] in breakdowns:
+            for k, n in breakdowns[e["path"]].items():
+                by_kind_files[k] += n
+        elif e.get("kind") in by_kind_files:
+            by_kind_files[e["kind"]] += file_counts.get(e["path"], 0)
     return {
         "project": ledger.get("project", ""),
         "entries": total,
@@ -1937,8 +2061,12 @@ def compute_stats(project: Path, ledger: dict, extra_excludes=()) -> dict:
                             if e.get("kind") == k) for k in KINDS},
         "by_tool": _distribution(entries, "tool", "(not recorded)"),
         "by_license": _distribution(entries, "license", "(empty)"),
+        "by_file": by_file,
+        "by_kind_files": by_kind_files,
         "ai_entries": len(ai_entries),
         "ai_share": _share(len(ai_entries), total),
+        "ai_files": ai_files,
+        "ai_file_share": _share(ai_files, assets_found),
         "human_edited": len(human_edited),
         "human_edited_share": _share(len(human_edited), total),
         "ai_human_edited": len(ai_human_edited),
@@ -1951,13 +2079,19 @@ def compute_stats(project: Path, ledger: dict, extra_excludes=()) -> dict:
     }
 
 
-def _print_distribution(title, counts, total):
+def _print_distribution(title, counts, total, file_counts=None,
+                        file_total=0):
     print(f"{title}:")
     if not counts:
         print("  (none)")
         return
     for value, count in counts.items():
-        print(f"  {value}: {count} ({_share(count, total):.1%})")
+        line = f"  {value}: {count} ({_share(count, total):.1%})"
+        if file_counts is not None:
+            files = file_counts.get(value, 0)
+            line += (f" (by files: {files}, "
+                     f"{_share(files, file_total):.1%})")
+        print(line)
 
 
 def cmd_stats(args) -> int:
@@ -1973,15 +2107,22 @@ def cmd_stats(args) -> int:
         print(json.dumps(stats, ensure_ascii=False, indent=2))
         return 0
     total = stats["entries"]
-    print(f"project: {project}")
+    print(f"project: "
+          f"{_project_label(project, _resolve_show_path(args, config))}")
     print(f"ledger entries: {total} "
           f"({stats['glob_entries']} glob)")
-    _print_distribution("by origin", stats["by_origin"], total)
-    _print_distribution("by kind", stats["by_kind"], total)
+    _print_distribution("by origin", stats["by_origin"], total,
+                        file_counts=stats.get("by_file"),
+                        file_total=stats["asset_files_found"])
+    _print_distribution("by kind", stats["by_kind"], total,
+                        file_counts=stats.get("by_kind_files"),
+                        file_total=stats["asset_files_found"])
     _print_distribution("by tool", stats["by_tool"], total)
     _print_distribution("by license", stats["by_license"], total)
     print(f"AI entries: {stats['ai_entries']} "
-          f"({stats['ai_share']:.1%} of entries)")
+          f"({stats['ai_share']:.1%} of entries; "
+          f"by files: {stats['ai_files']}, "
+          f"{stats['ai_file_share']:.1%} of asset files)")
     print(f"human-edited entries: {stats['human_edited']} "
           f"({stats['human_edited_share']:.1%} of entries; "
           f"{stats['ai_human_edited']} of {stats['ai_entries']} AI "
@@ -2094,7 +2235,45 @@ STEAM_CONTENT_SURVEY_URL = (
 )
 
 
-def render_steam_disclosure(ledger: dict, generated_on=None) -> str:
+def _group_file_count(items, entry_file_counts):
+    """Real files covered by a group, or None when counts unknown."""
+    if not entry_file_counts:
+        return None
+    return sum(entry_file_counts.get(e["path"], 1) for e in items)
+
+
+def _group_kind_breakdown(items, entry_kind_breakdowns):
+    """Aggregated estimated kind breakdown for a group ({} if none)."""
+    if not entry_kind_breakdowns:
+        return {}
+    totals = defaultdict(int)
+    for e in items:
+        for k, n in entry_kind_breakdowns.get(e["path"], {}).items():
+            totals[k] += n
+    return {k: totals[k] for k in KINDS if totals.get(k)}
+
+
+def _format_kind_breakdown(breakdown) -> str:
+    """'model 120, texture 54' — largest area first."""
+    ordered = sorted(breakdown.items(),
+                       key=lambda kv: (-kv[1], KINDS.index(kv[0])))
+    return ", ".join(f"{k} {n}" for k, n in ordered)
+
+
+# Internal working markers that should not leak into a shared report
+# unnoticed (see report --no-notes).
+_NOTES_MARKER_RE = re.compile(r"\bTODO\b|확인\s*필요", re.IGNORECASE)
+
+
+def _notes_marker_entries(entries):
+    return [e["path"] for e in entries
+            if _NOTES_MARKER_RE.search(str(e.get("notes", "")))]
+
+
+def render_steam_disclosure(ledger: dict, generated_on=None,
+                            entry_file_counts=None,
+                            entry_kind_breakdowns=None,
+                            include_notes=True) -> str:
     entries = ledger["entries"]
     groups = _group_ai_entries(entries)
     if generated_on is None:
@@ -2142,8 +2321,21 @@ def render_steam_disclosure(ledger: dict, generated_on=None) -> str:
                 origin_parts.append(f"{generated} AI-generated")
             if assisted:
                 origin_parts.append(f"{assisted} AI-assisted")
-            line = (f"- {kind} assets ({len(items)} recorded item(s): "
-                    f"{', '.join(origin_parts)}), "
+            covering = ""
+            file_count = _group_file_count(items, entry_file_counts)
+            if file_count is not None and file_count > len(items):
+                covering = f", covering {file_count} file(s)"
+            breakdown_text = ""
+            if kind == "mixed":
+                breakdown = _group_kind_breakdown(
+                    items, entry_kind_breakdowns)
+                if breakdown:
+                    breakdown_text = (
+                        "; estimated kind breakdown by file "
+                        f"extension: {_format_kind_breakdown(breakdown)}")
+            line = (f"- {kind} assets ({len(items)} recorded item(s)"
+                    f"{covering}: {', '.join(origin_parts)}"
+                    f"{breakdown_text}), "
                     f"created with the help of {tool}")
             if models:
                 line += f" (model(s): {', '.join(models)})"
@@ -2174,7 +2366,8 @@ def render_steam_disclosure(ledger: dict, generated_on=None) -> str:
             lines.append(f"#### {kind} — {tool}")
             lines.append("")
             for e in items:
-                note = f" — {e['notes']}" if e.get("notes") else ""
+                note = (f" — {e['notes']}"
+                        if include_notes and e.get("notes") else "")
                 lines.append(f"- `{e['path']}` ({e.get('origin')}){note}")
             lines.append("")
     lines += [
@@ -2334,7 +2527,7 @@ def _source_cell(value) -> str:
 
 
 def render_html_report(project: Path, ledger: dict, result: dict,
-                       generated_on=None) -> str:
+                       generated_on=None, include_notes=True) -> str:
     """One self-contained HTML file: audit, entries, AI summary.
 
     Inline CSS only, no scripts and no external resources, so the file
@@ -2411,7 +2604,8 @@ def render_html_report(project: Path, ledger: dict, result: dict,
             "report (<code>report</code> without <code>--format "
             "html</code>) for the paste-ready disclosure draft.</p>",
             "<table><thead><tr><th>Kind</th><th>Tool</th><th>Model(s)</th>"
-            "<th>Items</th><th>AI-generated</th><th>AI-assisted</th>"
+            "<th>Items</th><th>Files</th><th>AI-generated</th>"
+            "<th>AI-assisted</th>"
             "<th>Human-edited</th></tr></thead><tbody>",
         ]
         for (kind, tool), items in groups.items():
@@ -2423,10 +2617,22 @@ def render_html_report(project: Path, ledger: dict, result: dict,
             assisted = sum(1 for e in items
                            if e.get("origin") == "ai-assisted")
             edited = sum(1 for e in items if e.get("human_edited"))
+            file_count = _group_file_count(
+                items, result.get("entry_file_counts"))
+            kind_label = kind
+            if kind == "mixed":
+                breakdown = _group_kind_breakdown(
+                    items, result.get("entry_kind_breakdowns"))
+                if breakdown:
+                    kind_label = (
+                        f"mixed (estimated: "
+                        f"{_format_kind_breakdown(breakdown)})")
             parts.append(
-                f"<tr><td>{_esc(kind)}</td><td>{_esc(tool)}</td>"
+                f"<tr><td>{_esc(kind_label)}</td><td>{_esc(tool)}</td>"
                 f"<td>{_esc(', '.join(models))}</td>"
-                f"<td>{len(items)}</td><td>{generated}</td>"
+                f"<td>{len(items)}</td>"
+                f"<td>{len(items) if file_count is None else file_count}</td>"
+                f"<td>{generated}</td>"
                 f"<td>{assisted}</td><td>{edited}</td></tr>")
         parts.append("</tbody></table>")
     parts.append(
@@ -2440,12 +2646,13 @@ def render_html_report(project: Path, ledger: dict, result: dict,
     if not entries:
         parts.append("<p>No entries recorded yet.</p>")
     else:
-        header = "".join(f"<th>{_esc(field)}</th>"
-                         for field in ENTRY_FIELDS)
+        fields = [f for f in ENTRY_FIELDS
+                  if include_notes or f != "notes"]
+        header = "".join(f"<th>{_esc(field)}</th>" for field in fields)
         parts.append(f"<table><thead><tr>{header}</tr></thead><tbody>")
         for e in entries:
             cells = []
-            for field in ENTRY_FIELDS:
+            for field in fields:
                 if field == "source_url":
                     cells.append(f"<td>{_source_cell(e.get(field))}</td>")
                 elif field == "human_edited":
@@ -2469,7 +2676,8 @@ JSON_REPORT_SCHEMA_VERSION = 1
 
 
 def build_json_report(project: Path, ledger: dict, result: dict,
-                      stats: dict = None, generated_on=None) -> dict:
+                      stats: dict = None, generated_on=None,
+                      include_notes=True) -> dict:
     """Machine-readable report: audit, statistics, AI summary, entries.
 
     One dict with a stable shape for scripts and CI dashboards.
@@ -2491,6 +2699,14 @@ def build_json_report(project: Path, ledger: dict, result: dict,
                               for e in items
                               if str(e.get("model", "")).strip()}),
             "items": len(items),
+            "file_count": (
+                _group_file_count(items,
+                                  result.get("entry_file_counts"))
+                if result.get("entry_file_counts") else len(items)),
+            "kind_breakdown": (
+                _group_kind_breakdown(
+                    items, result.get("entry_kind_breakdowns"))
+                if kind == "mixed" else {}),
             "ai_generated": sum(1 for e in items
                                 if e.get("origin") == "ai-generated"),
             "ai_assisted": sum(1 for e in items
@@ -2541,17 +2757,20 @@ def build_json_report(project: Path, ledger: dict, result: dict,
         "entries": [
             {field: (bool(e.get(field)) if field == "human_edited"
                      else e.get(field, ""))
-             for field in ENTRY_FIELDS}
+             for field in ENTRY_FIELDS
+             if include_notes or field != "notes"}
             for e in entries
         ],
     }
 
 
 def render_json_report(project: Path, ledger: dict, result: dict,
-                       stats: dict = None, generated_on=None) -> str:
+                       stats: dict = None, generated_on=None,
+                       include_notes=True) -> str:
     return json.dumps(
         build_json_report(project, ledger, result, stats=stats,
-                          generated_on=generated_on),
+                          generated_on=generated_on,
+                          include_notes=include_notes),
         ensure_ascii=False, indent=2) + "\n"
 
 
@@ -2563,20 +2782,37 @@ def cmd_report(args) -> int:
     excludes = _configured_excludes(config, args.exclude)
     ledger = load_ledger(ledger_path(project, args.ledger))
     result = audit(project, ledger, excludes)
+    include_notes = not getattr(args, "no_notes", False)
+    if include_notes:
+        marked = _notes_marker_entries(ledger["entries"])
+        if marked:
+            print(f"warning: {len(marked)} ledger "
+                  f"{'entry' if len(marked) == 1 else 'entries'} "
+                  f"have notes with TODO/확인 필요 markers that will "
+                  f"appear in the report ({', '.join(marked)}); "
+                  f"use --no-notes to omit notes",
+                  file=sys.stderr)
     out_dir = Path(args.out).resolve() if args.out else project
     if fmt == "html":
         outputs = {
-            HTML_REPORT_NAME: render_html_report(project, ledger, result),
+            HTML_REPORT_NAME: render_html_report(
+                project, ledger, result, include_notes=include_notes),
         }
     elif fmt == "json":
         outputs = {
             JSON_REPORT_NAME: render_json_report(
                 project, ledger, result,
-                stats=compute_stats(project, ledger, excludes)),
+                stats=compute_stats(project, ledger, excludes),
+                include_notes=include_notes),
         }
     else:
         outputs = {
-            "STEAM_AI_DISCLOSURE.md": render_steam_disclosure(ledger),
+            "STEAM_AI_DISCLOSURE.md": render_steam_disclosure(
+                ledger,
+                entry_file_counts=result.get("entry_file_counts"),
+                entry_kind_breakdowns=result.get(
+                    "entry_kind_breakdowns"),
+                include_notes=include_notes),
             "CREDITS.md": render_credits(ledger),
             "AUDIT.md": render_audit(project, ledger, result),
         }
@@ -2741,6 +2977,14 @@ def build_parser() -> argparse.ArgumentParser:
                              "problems fail (exit 1), and problems "
                              "that disappeared are reported as "
                              "resolved")
+    p_scan.add_argument("--show-path",
+                        action=argparse.BooleanOptionalAction,
+                        default=None,
+                        help="print the full project path in the "
+                             "header instead of just the folder "
+                             "name (the config file's show_path "
+                             "sets the default; --no-show-path "
+                             "overrides it)")
     p_scan.set_defaults(func=cmd_scan)
 
     p_report = sub.add_parser(
@@ -2766,6 +3010,12 @@ def build_parser() -> argparse.ArgumentParser:
                                "ASSET_LEDGER_REPORT.json with the audit, "
                                "statistics, AI disclosure summary, and "
                                "entries for scripts and CI")
+    p_report.add_argument("--no-notes", action="store_true",
+                          help="omit ledger notes from the report "
+                               "(internal working notes stay out of "
+                               "shared reports); without it, notes "
+                               "containing TODO/확인 필요 markers "
+                               "print a warning to stderr")
     p_report.set_defaults(func=cmd_report)
 
     p_merge = sub.add_parser(
@@ -2882,6 +3132,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_stats.add_argument("--json", action="store_true",
                          help="print the statistics as JSON (shares "
                               "and coverage as 0..1 ratios)")
+    p_stats.add_argument("--show-path",
+                        action=argparse.BooleanOptionalAction,
+                        default=None,
+                        help="print the full project path in the "
+                             "header instead of just the folder "
+                             "name (the config file's show_path "
+                             "sets the default; --no-show-path "
+                             "overrides it)")
     p_stats.set_defaults(func=cmd_stats)
 
     p_list = sub.add_parser(

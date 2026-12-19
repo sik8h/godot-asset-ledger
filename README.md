@@ -32,7 +32,7 @@ python /path/to/asset_ledger.py init .
 python /path/to/asset_ledger.py add assets/textures --origin ai-generated \
     --tool Tripo --model v2.5 --license "Commercial use (tool terms)"
 python /path/to/asset_ledger.py add assets/music/theme.ogg \
-    --origin third-party --license "CC-BY 4.0" \
+    --origin third-party --license "CC-BY-4.0" \
     --credit "Music by Example" --source-url "https://example.com/theme"
 python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
     --license "All rights reserved (own work)"
@@ -64,25 +64,116 @@ python ../asset_ledger.py report .
 | `init [project]` | Create an empty `asset-ledger.json` (`--force` to overwrite). `--scan` pre-fills it from the project's asset files, grouped by folder as glob entries (origin `third-party`, license blank, TODO notes to review); `--exclude PATTERN` as in `scan`. |
 | `add <file\|folder\|glob>...` | Record assets. A folder adds every asset file under it; `--as-glob` records the folder as one `folder/**` entry. Duplicates are skipped. `--from-csv FILE` imports rows from a CSV written by `export-csv` (blank cells fall back to the other `add` options). `--from-attribution FILE` imports rows from an existing Markdown credits table (ATTRIBUTION.md style). |
 | `export-csv [project]` | Export the ledger to CSV for spreadsheet editing (`--out FILE`, default `asset-ledger.csv`; `-` for stdout). Re-import with `add --from-csv`. The file starts with a UTF-8 BOM so Excel opens non-ASCII text correctly; `add --from-csv` accepts it with or without the BOM. |
-| `scan [project]` | Audit the project against the ledger. Exit 1 if problems are found. `--json` for machine-readable output, `--exclude PATTERN` (repeatable) for extra exclusions. `--format github` prints GitHub Actions `::error` annotations (one per problem) for CI. License strings close to a known SPDX identifier but not exact (e.g. `MIT License`, `CC BY`) produce a warning with a suggested spelling; `--strict-license` counts those warnings as problems (exit 1). `--write-baseline FILE` records the current problems as known in JSON and exits 0; later, `--baseline FILE` reports known problems without failing, fails only on new problems (exit 1), and reports disappeared problems as resolved. |
-| `report [project]` | Write `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` (`--out DIR` to choose where). Files are written even when the audit fails; exit 1 if problems are found, 0 if the audit passes. `--format html` writes one self-contained `ASSET_LEDGER_REPORT.html` (audit, entry list, and AI disclosure summary; no external resources) instead of the three Markdown files. `--format json` writes one `ASSET_LEDGER_REPORT.json` (schema-versioned audit, statistics, AI disclosure summary, and entries) for scripts and CI instead of the three Markdown files. |
+| `scan [project]` | Audit the project against the ledger. Exit 1 if problems are found. `--json` for machine-readable output, `--exclude PATTERN` (repeatable) for extra exclusions. `--format github` prints GitHub Actions `::error` annotations (one per problem) for CI. License strings close to a known SPDX identifier but not exact (e.g. `MIT License`, `CC BY`) produce a warning with a suggested spelling; `--strict-license` counts those warnings as problems (exit 1). `--write-baseline FILE` records the current problems as known in JSON and exits 0; later, `--baseline FILE` reports known problems without failing, fails only on new problems (exit 1), and reports disappeared problems as resolved. Glob entries matching files but no asset files produce a warning (never a failure; `empty_entries` in `--json`, `::warning` in GitHub format, tracked in baselines). The header prints only the project folder name; `--show-path` prints the full path and `--no-show-path` overrides the config. |
+| `report [project]` | Write `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` (`--out DIR` to choose where). Files are written even when the audit fails; exit 1 if problems are found, 0 if the audit passes. `--format html` writes one self-contained `ASSET_LEDGER_REPORT.html` (audit, entry list, and AI disclosure summary; no external resources) instead of the three Markdown files. `--format json` writes one `ASSET_LEDGER_REPORT.json` (schema-versioned audit, statistics, AI disclosure summary, and entries) for scripts and CI instead of the three Markdown files. `--no-notes` omits ledger notes from every format; without it, notes with TODO markers print a stderr warning. Glob entries show how many real files they cover, and `kind: mixed` entries show an estimated kind breakdown by file extension. |
 | `merge OTHER_LEDGER` | Merge another ledger into this project's: new paths are added, identical entries skipped, and same-path conflicts are reported with the existing entry kept (exit 1 if any conflict). `--dry-run` reports without writing; `--json` for machine-readable output. |
 | `diff OTHER_LEDGER` | Compare another ledger against this project's without writing: entries only in the other ledger, only in this one, and field-by-field changes. Exit 0 when identical, 1 when different; `--json` for machine-readable output. |
 | `remove <path>...` | Remove recorded entries by path or glob (exact match, else case-insensitive). Paths not in the ledger are warned about (exit 1), but recorded ones are still removed. `--dry-run` reports without writing. |
 | `update <path>` | Change fields of a recorded entry: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. Only the options given change; an empty string (`''`) clears a text field. `--dry-run` reports without writing. |
 | `list [project]` | List recorded entries as a table, with a shown/total count. Filters combine: `--origin`, `--kind`, `--tool TEXT` and `--license TEXT` (case-insensitive substring), `--missing-license`, `--ai` (AI origins only). `--json` prints `{count, total, entries}`. |
-| `stats [project]` | Show ledger statistics: entry count, distribution by origin/kind/tool/license, AI share, human-edited share, and file coverage. Informational only (exit 0 even when coverage is incomplete); `--json` for machine-readable output, `--exclude PATTERN` as in `scan`. |
+| `stats [project]` | Show ledger statistics: entry count, distribution by origin/kind/tool/license, AI share, human-edited share, and file coverage. Informational only (exit 0 even when coverage is incomplete); `--json` for machine-readable output, `--exclude PATTERN` as in `scan`. Shares are shown on both an entry basis and a file basis (`by_file`, `ai_files`, `ai_file_share` in `--json`), and the by-kind distribution also has a file-basis version (`by_kind_files`) that splits `mixed` entries by estimated kind. |
 | `completion bash\|zsh\|powershell` | Print a shell completion script for the chosen shell (commands, options, and choice values). Install instructions are in the script's header comment. |
 
 `--help` works on every command; `--version` prints the version.
 
-Optional defaults can live in `asset-ledger.config.json` in the project root: `exclude` (a list of directory names/globs), `strict_license` (`true`/`false`, the `scan` default), and `report_format` (`md`, `html`, or `json`, the `report` default). Command-line options take precedence, except `--exclude`, which adds to the config list. Unknown keys or wrong types are an error (exit 2) rather than being silently ignored.
+Optional defaults can live in `asset-ledger.config.json` in the project root: `exclude` (a list of directory names/globs), `strict_license` (`true`/`false`, the `scan` default), and `report_format` (`md`, `html`, or `json`, the `report` default). Command-line options take precedence, except `--exclude`, which adds to the config list. Unknown keys or wrong types are an error (exit 2) rather than being silently ignored. `show_path` (`true`/`false`) sets whether `scan`/`stats` headers print the full project path instead of just the folder name.
 
 Asset files are detected by extension: `png jpg jpeg webp svg tga bmp hdr
 exr` (texture), `glb gltf obj fbx stl dae` (model), `wav ogg mp3 flac opus`
 (audio), `ttf otf` (font), `po translation` (localization). `txt`/`md` are not scanned (notes would flood every scan) but are detected as `text` when added explicitly; record shipped `csv`/`json` narrative or localization data explicitly with `--kind text` or `--kind localization`. `.godot/` and `.git/` are always excluded from
 scans. An `--exclude` pattern without a slash (e.g. `--exclude vendor`)
 matches that name at any depth, so it also excludes `a/vendor/`.
+
+### Example output
+
+Real output from the bundled `example-project/` (6 entries, 6 asset files). A clean audit exits 0; the same project with one unrecorded file added exits 1, so CI fails until the file is recorded.
+
+```console
+$ godot-asset-ledger scan example-project
+project: example-project
+asset files found: 6
+ledger entries: 6
+unrecorded asset files: 0
+entries with empty license: 0
+AI entries missing tool or model: 0
+entries pointing at missing files: 0
+duplicate entries (same path recorded more than once): 0
+entries matching no asset files (warnings, not counted as problems): 0
+license spelling warnings (not counted as problems; --strict-license fails): 0
+result: OK, no problems
+```
+
+```console
+$ godot-asset-ledger scan example-fail
+project: example-fail
+asset files found: 7
+ledger entries: 6
+unrecorded asset files: 1
+  - assets/textures/unrecorded.png
+entries with empty license: 0
+AI entries missing tool or model: 0
+entries pointing at missing files: 0
+duplicate entries (same path recorded more than once): 0
+entries matching no asset files (warnings, not counted as problems): 0
+license spelling warnings (not counted as problems; --strict-license fails): 0
+result: FAIL, 1 problem(s)
+```
+
+```console
+$ godot-asset-ledger stats example-project
+project: example-project
+ledger entries: 6 (0 glob)
+by origin:
+  ai-generated: 2 (33.3%) (by files: 2, 33.3%)
+  ai-assisted: 1 (16.7%) (by files: 1, 16.7%)
+  self-made: 1 (16.7%) (by files: 1, 16.7%)
+  third-party: 2 (33.3%) (by files: 2, 33.3%)
+by kind:
+  texture: 3 (50.0%)
+  model: 1 (16.7%)
+  audio: 1 (16.7%)
+  font: 1 (16.7%)
+  text: 0 (0.0%)
+  localization: 0 (0.0%)
+  other: 0 (0.0%)
+  mixed: 0 (0.0%)
+by tool:
+  (not recorded): 3 (50.0%)
+  ExampleGen: 2 (33.3%)
+  ExampleGen3D: 1 (16.7%)
+by license:
+  Commercial use (tool terms): 3 (50.0%)
+  All rights reserved (own work): 1 (16.7%)
+  CC-BY-4.0: 1 (16.7%)
+  OFL-1.1: 1 (16.7%)
+AI entries: 3 (50.0% of entries; by files: 3, 50.0% of asset files)
+human-edited entries: 1 (16.7% of entries; 1 of 3 AI entries, 33.3%)
+asset files found: 6
+recorded asset files: 6 (100.0% coverage, 0 unrecorded)
+```
+
+```console
+$ godot-asset-ledger list --ai example-project
+path                        kind     origin        tool          model  license
+--------------------------  -------  ------------  ------------  -----  ---------------------------
+assets/models/crate.glb     model    ai-generated  ExampleGen3D  v2.5   Commercial use (tool terms)
+assets/textures/ground.jpg  texture  ai-assisted   ExampleGen    v1     Commercial use (tool terms)
+assets/textures/hero.png    texture  ai-generated  ExampleGen    v1     Commercial use (tool terms)
+3 entries of 6 entries shown
+```
+
+`report` writes `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md`; the paste-ready block in the disclosure draft reads:
+
+```text
+This game contains content created with the help of AI tools that ships with the game and is consumed by players, in the following areas:
+
+- model assets (1 recorded item(s): 1 AI-generated), created with the help of ExampleGen3D (model(s): v2.5).
+- texture assets (2 recorded item(s): 1 AI-generated, 1 AI-assisted), created with the help of ExampleGen (model(s): v1); 1 item(s) were further edited by a human before shipping.
+
+All content created with the help of AI tools was reviewed by the developer before release and follows the same content rules as the rest of the game.
+
+The game contains no illegal or infringing content, and its store page and marketing materials accurately represent the game.
+```
 
 ## Ledger format
 

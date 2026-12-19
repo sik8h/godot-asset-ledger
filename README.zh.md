@@ -30,7 +30,7 @@ python /path/to/asset_ledger.py init .
 python /path/to/asset_ledger.py add assets/textures --origin ai-generated \
     --tool Tripo --model v2.5 --license "Commercial use (tool terms)"
 python /path/to/asset_ledger.py add assets/music/theme.ogg \
-    --origin third-party --license "CC-BY 4.0" \
+    --origin third-party --license "CC-BY-4.0" \
     --credit "Music by Example" --source-url "https://example.com/theme"
 python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
     --license "All rights reserved (own work)"
@@ -62,25 +62,116 @@ python ../asset_ledger.py report .
 | `init [project]` | 创建空的 `asset-ledger.json`（`--force` 覆盖）。`--scan` 会按文件夹把项目资产文件分组为 glob 条目预先填充（来源 `third-party`、许可证留空、附待确认 TODO 备注）；`--exclude 模式` 与 `scan` 相同。 |
 | `add <文件\|文件夹\|glob>...` | 记录素材。指定文件夹会添加其中全部素材文件；加 `--as-glob` 则记录为一条 `文件夹/**`。重复项会被跳过。`--from-csv 文件` 导入 `export-csv` 写出的 CSV 行（空单元格用其他 `add` 选项补齐）。`--from-attribution 文件` 从现有的 `ATTRIBUTION.md` 等 Markdown 表格（`File|Source|Author|License` 及其常见变体）导入记录；重复项会被跳过，无法解析的行会按行号报告，退出码为 1。 |
 | `export-csv [project]` | 将台账导出为 CSV 以便用电子表格编辑（`--out 文件`，默认 `asset-ledger.csv`，`-` 输出到标准输出）。可用 `add --from-csv` 重新导入。 |
-| `scan [project]` | 将项目与台账对照审计。发现问题退出码为 1。`--json` 输出机器可读结果，`--exclude 模式`（可重复）追加排除项。`--format github` 为 CI 输出 GitHub Actions `::error` 注释（每个问题一行）。接近标准 SPDX 写法但不准确的许可证写法（例如 `MIT License`、`CC BY`）会产生警告并建议正确写法；加上 `--strict-license` 后这些警告计为问题（退出码 1）。`--write-baseline 文件` 会把当前问题作为已知问题记录到 JSON 中，并以退出码 0 结束。之后使用 `--baseline 文件` 时，已知问题只报告而不导致失败，只有新问题会使退出码为 1，消失的问题会报告为已解决。 |
-| `report [project]` | 写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`（`--out 目录` 指定位置）。即使审计发现问题也会写出文件；有问题退出码为 1，通过为 0。指定 `--format html` 时，改为写出单个自包含文件 `ASSET_LEDGER_REPORT.html`（审计结果、条目列表和 AI 披露摘要；无外部资源），而不是三个 Markdown 文件。 指定 `--format json` 时，改为写出供脚本和 CI 使用的单个文件 `ASSET_LEDGER_REPORT.json`（带架构版本的审计结果、统计、AI 披露摘要和条目列表），而不是三个 Markdown 文件。 |
+| `scan [project]` | 将项目与台账对照审计。发现问题退出码为 1。`--json` 输出机器可读结果，`--exclude 模式`（可重复）追加排除项。`--format github` 为 CI 输出 GitHub Actions `::error` 注释（每个问题一行）。接近标准 SPDX 写法但不准确的许可证写法（例如 `MIT License`、`CC BY`）会产生警告并建议正确写法；加上 `--strict-license` 后这些警告计为问题（退出码 1）。`--write-baseline 文件` 会把当前问题作为已知问题记录到 JSON 中，并以退出码 0 结束。之后使用 `--baseline 文件` 时，已知问题只报告而不导致失败，只有新问题会使退出码为 1，消失的问题会报告为已解决。 匹配到文件但没有资产文件的 glob 条目只会警告（不会失败；`--json` 中的 `empty_entries`、GitHub 格式的 `::warning`，也会记入基线）。标题只显示项目文件夹名；`--show-path` 显示完整路径，`--no-show-path` 优先于配置只显示文件夹名。 |
+| `report [project]` | 写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`（`--out 目录` 指定位置）。即使审计发现问题也会写出文件；有问题退出码为 1，通过为 0。指定 `--format html` 时，改为写出单个自包含文件 `ASSET_LEDGER_REPORT.html`（审计结果、条目列表和 AI 披露摘要；无外部资源），而不是三个 Markdown 文件。 指定 `--format json` 时，改为写出供脚本和 CI 使用的单个文件 `ASSET_LEDGER_REPORT.json`（带架构版本的审计结果、统计、AI 披露摘要和条目列表），而不是三个 Markdown 文件。 `--no-notes` 会在所有格式中省略台账备注；不加时，带 TODO 标记的备注会输出 stderr 警告。glob 条目会标注实际文件数，`kind: mixed` 条目会标注按扩展名估算的种类分布。 |
 | `merge 其他台账` | 将另一个台账合并到本项目台账：新增路径会被添加，相同条目会被跳过，同一路径的冲突会被报告并保留现有条目（有冲突时退出码为 1）。`--dry-run` 只报告不写入；`--json` 输出机器可读结果。 |
 | `diff 其他台账` | 不写入地将另一个台账与本项目台账比较：显示仅在对方、仅在本方以及逐字段的变更。相同时退出码为 0，不同为 1；`--json` 输出机器可读结果。 |
 | `remove <路径>...` | 按路径或 glob 删除已记录条目（优先精确匹配，否则不区分大小写）。台账中没有的路径会警告并使退出码为 1，但已记录的条目仍会被删除。`--dry-run` 只报告不写入。 |
 | `update <路径>` | 修改已记录条目的字段：`--new-path`、`--kind`、`--origin`、`--tool`、`--model`、`--license`、`--credit`、`--source-url`、`--human-edited`/`--no-human-edited`、`--notes`。只有给出的选项会改变；空字符串（`''`）可清空文本字段。`--dry-run` 只报告不写入。 |
 | `list [project]` | 以表格列出已记录条目，并显示显示数/总数。过滤条件可组合：`--origin`、`--kind`、`--tool 文本` 与 `--license 文本`（不区分大小写的子串）、`--missing-license`、`--ai`（仅 AI 来源）。`--json` 输出 `{count, total, entries}`。 |
-| `stats [project]` | 显示台账统计：条目数、按来源/种类/工具/许可证的分布、AI 占比、人工编辑占比和文件覆盖率。仅供参考（覆盖不全也退出码 0）；`--json` 输出机器可读结果，`--exclude 模式` 与 `scan` 相同。 |
+| `stats [project]` | 显示台账统计：条目数、按来源/种类/工具/许可证的分布、AI 占比、人工编辑占比和文件覆盖率。仅供参考（覆盖不全也退出码 0）；`--json` 输出机器可读结果，`--exclude 模式` 与 `scan` 相同。 占比同时按条目和按文件显示（`--json` 中的 `by_file`、`ai_files`、`ai_file_share`），种类分布也有按文件版本（`by_kind_files`），会把 `mixed` 条目按估算种类拆分。 |
 | `completion bash\|zsh\|powershell` | 输出所选 shell 的补全脚本（命令、选项和可选值）。安装说明在脚本开头的注释中。 |
 
 每个命令都支持 `--help`；`--version` 显示版本。
 
-可选默认值可放在项目根目录的 `asset-ledger.config.json` 中：`exclude`（目录名/glob 列表）、`strict_license`（`true`/`false`，`scan` 的默认值）和 `report_format`（`md`、`html` 或 `json`，`report` 的默认值）。命令行选项优先，但 `--exclude` 会追加到配置列表。未知键或类型错误会报错（退出码 2），不会被静默忽略。
+可选默认值可放在项目根目录的 `asset-ledger.config.json` 中：`exclude`（目录名/glob 列表）、`strict_license`（`true`/`false`，`scan` 的默认值）和 `report_format`（`md`、`html` 或 `json`，`report` 的默认值）。命令行选项优先，但 `--exclude` 会追加到配置列表。未知键或类型错误会报错（退出码 2），不会被静默忽略。 `show_path`（`true`/`false`）决定 `scan`/`stats` 标题显示完整项目路径还是只显示文件夹名。
 
 素材文件按扩展名识别：`png jpg jpeg webp svg tga bmp hdr exr`（纹理）、
 `glb gltf obj fbx stl dae`（模型）、`wav ogg mp3 flac opus`（音频）、
 `ttf otf`（字体）、`po translation`（本地化）。`txt`/`md` 不参与扫描（笔记会淹没扫描结果），但显式添加时识别为 `text`。随游戏发布的 `csv`/`json` 文本或本地化数据，请用 `--kind text` 或 `--kind localization` 显式记录。`.godot/` 和 `.git/` 始终排除在扫描之外。
 `--exclude` 传入不带斜杠的名称（如 `--exclude vendor`）时，
 会排除任意深度的同名文件夹，因此 `a/vendor/` 也会被排除。
+
+### 运行示例
+
+以下是随附 `example-project/`（6 条记录、6 个资产文件）的真实输出。审计无问题时退出码为 0；同一项目多出一个未记录文件时退出码为 1，在记录之前 CI 会失败。
+
+```console
+$ godot-asset-ledger scan example-project
+project: example-project
+asset files found: 6
+ledger entries: 6
+unrecorded asset files: 0
+entries with empty license: 0
+AI entries missing tool or model: 0
+entries pointing at missing files: 0
+duplicate entries (same path recorded more than once): 0
+entries matching no asset files (warnings, not counted as problems): 0
+license spelling warnings (not counted as problems; --strict-license fails): 0
+result: OK, no problems
+```
+
+```console
+$ godot-asset-ledger scan example-fail
+project: example-fail
+asset files found: 7
+ledger entries: 6
+unrecorded asset files: 1
+  - assets/textures/unrecorded.png
+entries with empty license: 0
+AI entries missing tool or model: 0
+entries pointing at missing files: 0
+duplicate entries (same path recorded more than once): 0
+entries matching no asset files (warnings, not counted as problems): 0
+license spelling warnings (not counted as problems; --strict-license fails): 0
+result: FAIL, 1 problem(s)
+```
+
+```console
+$ godot-asset-ledger stats example-project
+project: example-project
+ledger entries: 6 (0 glob)
+by origin:
+  ai-generated: 2 (33.3%) (by files: 2, 33.3%)
+  ai-assisted: 1 (16.7%) (by files: 1, 16.7%)
+  self-made: 1 (16.7%) (by files: 1, 16.7%)
+  third-party: 2 (33.3%) (by files: 2, 33.3%)
+by kind:
+  texture: 3 (50.0%)
+  model: 1 (16.7%)
+  audio: 1 (16.7%)
+  font: 1 (16.7%)
+  text: 0 (0.0%)
+  localization: 0 (0.0%)
+  other: 0 (0.0%)
+  mixed: 0 (0.0%)
+by tool:
+  (not recorded): 3 (50.0%)
+  ExampleGen: 2 (33.3%)
+  ExampleGen3D: 1 (16.7%)
+by license:
+  Commercial use (tool terms): 3 (50.0%)
+  All rights reserved (own work): 1 (16.7%)
+  CC-BY-4.0: 1 (16.7%)
+  OFL-1.1: 1 (16.7%)
+AI entries: 3 (50.0% of entries; by files: 3, 50.0% of asset files)
+human-edited entries: 1 (16.7% of entries; 1 of 3 AI entries, 33.3%)
+asset files found: 6
+recorded asset files: 6 (100.0% coverage, 0 unrecorded)
+```
+
+```console
+$ godot-asset-ledger list --ai example-project
+path                        kind     origin        tool          model  license
+--------------------------  -------  ------------  ------------  -----  ---------------------------
+assets/models/crate.glb     model    ai-generated  ExampleGen3D  v2.5   Commercial use (tool terms)
+assets/textures/ground.jpg  texture  ai-assisted   ExampleGen    v1     Commercial use (tool terms)
+assets/textures/hero.png    texture  ai-generated  ExampleGen    v1     Commercial use (tool terms)
+3 entries of 6 entries shown
+```
+
+`report` 会写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`；披露草稿中可直接粘贴的文本块如下：
+
+```text
+This game contains content created with the help of AI tools that ships with the game and is consumed by players, in the following areas:
+
+- model assets (1 recorded item(s): 1 AI-generated), created with the help of ExampleGen3D (model(s): v2.5).
+- texture assets (2 recorded item(s): 1 AI-generated, 1 AI-assisted), created with the help of ExampleGen (model(s): v1); 1 item(s) were further edited by a human before shipping.
+
+All content created with the help of AI tools was reviewed by the developer before release and follows the same content rules as the rest of the game.
+
+The game contains no illegal or infringing content, and its store page and marketing materials accurately represent the game.
+```
 
 ## 台账格式
 

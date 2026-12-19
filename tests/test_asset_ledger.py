@@ -1472,7 +1472,8 @@ class TestStats(LedgerTestCase):
         self.assertEqual(code, 0)
         self.assertIn("ledger entries: 4 (0 glob)", out)
         self.assertIn("ai-generated: 1 (25.0%)", out)
-        self.assertIn("AI entries: 2 (50.0% of entries)", out)
+        self.assertIn("AI entries: 2 (50.0% of entries; "
+                      "by files: 2, 40.0% of asset files)", out)
         self.assertIn("80.0% coverage, 1 unrecorded", out)
 
     def test_stats_glob_entry_covers_files(self):
@@ -1503,7 +1504,8 @@ class TestStats(LedgerTestCase):
         self.assertEqual(data["coverage"], 0.0)
         code, out = self.run_cmd(["stats", str(self.project)])
         self.assertEqual(code, 0)
-        self.assertIn("AI entries: 0 (0.0% of entries)", out)
+        self.assertIn("AI entries: 0 (0.0% of entries; "
+                      "by files: 0, 0.0% of asset files)", out)
 
     def test_stats_missing_ledger_exit_2(self):
         (self.project / al.LEDGER_NAME).unlink()
@@ -2238,3 +2240,403 @@ class TestConfigFile(LedgerTestCase):
                 self.assertIn("invalid config file", err)
                 self.assertIn(al.CONFIG_NAME, err)
                 self.assertIn(message, err)
+
+
+class TestGlobFileCountsAndNoNotes(LedgerTestCase):
+    """Improvement items 1-2: glob file counts, report --no-notes."""
+
+    def make_glob_ledger(self, notes="internal memo"):
+        self.init()
+        for name in ("a", "b", "c"):
+            self.write_asset(f"assets/gen/{name}.glb")
+        code = al.main(["add", "assets/gen", "--as-glob", "--project",
+                        str(self.project), "--origin", "ai-generated",
+                        "--tool", "GenTool", "--model", "v1",
+                        "--license", "Commercial", "--notes", notes])
+        self.assertEqual(code, 0)
+
+    def run_report(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main(["report", str(self.project), *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_audit_counts_glob_files(self):
+        self.make_glob_ledger()
+        result = al.audit(self.project, self.ledger())
+        self.assertEqual(
+            result["entry_file_counts"], {"assets/gen/**": 3})
+
+    def test_disclosure_shows_covering_file_count(self):
+        self.make_glob_ledger()
+        code, _out, _err = self.run_report()
+        self.assertEqual(code, 0)
+        text = (self.project / "STEAM_AI_DISCLOSURE.md").read_text(
+            encoding="utf-8")
+        self.assertIn("1 recorded item(s), covering 3 file(s)", text)
+        self.assertIn("internal memo", text)
+
+    def test_single_file_keeps_existing_wording(self):
+        self.init()
+        self.write_asset("assets/hero.glb")
+        self.assertEqual(al.main(
+            ["add", "assets/hero.glb", "--project", str(self.project),
+             "--origin", "ai-generated", "--tool", "GenTool",
+             "--model", "v1", "--license", "Commercial"]), 0)
+        code, _out, _err = self.run_report()
+        self.assertEqual(code, 0)
+        text = (self.project / "STEAM_AI_DISCLOSURE.md").read_text(
+            encoding="utf-8")
+        self.assertIn("1 recorded item(s):", text)
+        self.assertNotIn("covering", text)
+
+    def test_no_counts_keeps_existing_wording(self):
+        self.make_glob_ledger()
+        text = al.render_steam_disclosure(self.ledger())
+        self.assertIn("1 recorded item(s):", text)
+        self.assertNotIn("covering", text)
+
+    def test_html_and_json_file_count(self):
+        self.make_glob_ledger()
+        code, _out, _err = self.run_report("--format", "html")
+        self.assertEqual(code, 0)
+        html_text = (self.project / al.HTML_REPORT_NAME).read_text(
+            encoding="utf-8")
+        self.assertIn("<th>Files</th>", html_text)
+        self.assertIn("<td>1</td><td>3</td>", html_text)
+        code, _out, _err = self.run_report("--format", "json")
+        self.assertEqual(code, 0)
+        data = json.loads((self.project / al.JSON_REPORT_NAME).read_text(
+            encoding="utf-8"))
+        group = data["ai_disclosure"]["groups"][0]
+        self.assertEqual(group["items"], 1)
+        self.assertEqual(group["file_count"], 3)
+
+    def test_no_notes_omits_notes_everywhere(self):
+        self.make_glob_ledger(notes="secret internal memo")
+        code, _out, _err = self.run_report("--no-notes")
+        self.assertEqual(code, 0)
+        text = (self.project / "STEAM_AI_DISCLOSURE.md").read_text(
+            encoding="utf-8")
+        self.assertNotIn("secret internal memo", text)
+        code, _out, _err = self.run_report("--format", "html",
+                                            "--no-notes")
+        self.assertEqual(code, 0)
+        html_text = (self.project / al.HTML_REPORT_NAME).read_text(
+            encoding="utf-8")
+        self.assertNotIn("secret internal memo", html_text)
+        self.assertNotIn("<th>notes</th>", html_text)
+        code, _out, _err = self.run_report("--format", "json",
+                                            "--no-notes")
+        self.assertEqual(code, 0)
+        data = json.loads((self.project / al.JSON_REPORT_NAME).read_text(
+            encoding="utf-8"))
+        self.assertNotIn("notes", data["entries"][0])
+
+    def test_todo_notes_warn_on_stderr(self):
+        self.make_glob_ledger(notes="TODO: verify license 확인 필요")
+        code, _out, err = self.run_report()
+        self.assertEqual(code, 0)
+        self.assertIn("warning:", err)
+        self.assertIn("--no-notes", err)
+        # With --no-notes the marker never reaches the report: no warning.
+        code, _out, err = self.run_report("--no-notes")
+        self.assertEqual(code, 0)
+        self.assertNotIn("warning:", err)
+
+    def test_plain_notes_no_warning(self):
+        self.make_glob_ledger(notes="reviewed and approved")
+        code, _out, err = self.run_report()
+        self.assertEqual(code, 0)
+        self.assertNotIn("warning:", err)
+
+
+class TestStatsByFileEmptyGlobShowPath(LedgerTestCase):
+    """Improvement items 4 (stats by files), 5 (empty glob warning),
+    6 (project path display)."""
+
+    def entry(self, path, **kw):
+        base = {"path": path, "kind": "texture", "origin": "self-made",
+                "tool": "", "model": "", "license": "CC0-1.0",
+                "credit": "", "source_url": "", "human_edited": False,
+                "notes": ""}
+        base.update(kw)
+        return base
+
+    def write_ledger(self, entries):
+        (self.project / al.LEDGER_NAME).write_text(json.dumps(
+            {"schema_version": al.SCHEMA_VERSION, "project": "x",
+             "entries": entries}), encoding="utf-8")
+
+    def run_cmd(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main([str(a) for a in args])
+        return code, out.getvalue(), err.getvalue()
+
+    def make_glob_project(self):
+        self.init()
+        for rel in ("assets/ai/a.png", "assets/ai/b.png",
+                    "assets/ai/c.png", "assets/own.png"):
+            self.write_asset(rel)
+        self.write_ledger([
+            self.entry("assets/ai/**", origin="ai-generated",
+                       tool="Tripo", model="v2"),
+            self.entry("assets/own.png"),
+        ])
+
+    def test_stats_by_file_json_and_text(self):
+        self.make_glob_project()
+        code, out, _err = self.run_cmd("stats", self.project, "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        # Entry basis: 1 of 2 entries is AI (50%); file basis: 3 of
+        # 4 asset files (75%).
+        self.assertEqual(data["ai_share"], 0.5)
+        self.assertEqual(data["by_file"]["ai-generated"], 3)
+        self.assertEqual(data["by_file"]["self-made"], 1)
+        self.assertEqual(data["by_file"]["third-party"], 0)
+        self.assertEqual(data["ai_files"], 3)
+        self.assertEqual(data["ai_file_share"], 0.75)
+        code, out, _err = self.run_cmd("stats", self.project)
+        self.assertEqual(code, 0)
+        self.assertIn("ai-generated: 1 (50.0%) (by files: 3, 75.0%)",
+                      out)
+        self.assertIn("AI entries: 1 (50.0% of entries; "
+                      "by files: 3, 75.0% of asset files)", out)
+
+    def test_stats_by_file_no_glob_matches_entry_basis(self):
+        self.init()
+        self.write_asset("assets/hero.png")
+        self.write_ledger([self.entry(
+            "assets/hero.png", origin="ai-generated",
+            tool="Tripo", model="v2")])
+        code, out, _err = self.run_cmd("stats", self.project, "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["ai_files"], 1)
+        self.assertEqual(data["ai_file_share"], data["ai_share"])
+
+    def make_empty_glob_project(self):
+        self.init()
+        self.write_asset("assets/hero.png")
+        self.write_asset("downloads/readme.txt")  # not an asset file
+        self.write_ledger([
+            self.entry("assets/hero.png"),
+            self.entry("downloads/**", kind="mixed",
+                       origin="third-party"),
+        ])
+
+    def test_empty_glob_warns_but_exits_0(self):
+        self.make_empty_glob_project()
+        result = al.audit(self.project, self.ledger())
+        self.assertEqual(result["empty_entries"], ["downloads/**"])
+        self.assertEqual(result["dangling_entries"], [])
+        code, out, _err = self.run_cmd("scan", self.project)
+        self.assertEqual(code, 0)
+        self.assertIn("entries matching no asset files", out)
+        self.assertIn("downloads/**", out)
+        self.assertIn("result: OK, no problems "
+                      "(1 entry matching no asset files)", out)
+        code, out, _err = self.run_cmd(
+            "scan", self.project, "--format", "json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["empty_entries"],
+                         ["downloads/**"])
+        code, out, _err = self.run_cmd(
+            "scan", self.project, "--format", "github")
+        self.assertEqual(code, 0)
+        self.assertIn("::warning title=Empty ledger entry::", out)
+        self.assertIn("1 empty entry", out)
+
+    def test_empty_glob_baseline_known_and_resolved(self):
+        self.make_empty_glob_project()
+        baseline = self.project / "baseline.json"
+        code, _out, _err = self.run_cmd(
+            "scan", self.project, "--write-baseline", baseline)
+        self.assertEqual(code, 0)
+        items = json.loads(baseline.read_text(
+            encoding="utf-8"))["problems"]
+        self.assertIn({"kind": "empty_entries",
+                       "path": "downloads/**"}, items)
+        code, out, _err = self.run_cmd(
+            "scan", self.project, "--baseline", baseline)
+        self.assertEqual(code, 0)
+        self.assertIn("known problems", out)
+        # A new empty glob is a warning, not a new failing problem.
+        self.write_asset("extras/note.txt")
+        entries = self.ledger()["entries"] + [
+            self.entry("extras/**", kind="mixed",
+                       origin="third-party")]
+        self.write_ledger(entries)
+        code, _out, _err = self.run_cmd(
+            "scan", self.project, "--baseline", baseline)
+        self.assertEqual(code, 0)
+        # Removing the empty entries resolves them.
+        self.write_ledger([self.entry("assets/hero.png")])
+        code, out, _err = self.run_cmd(
+            "scan", self.project, "--baseline", baseline)
+        self.assertEqual(code, 0)
+        self.assertIn("resolved problems", out)
+
+    def test_missing_single_file_still_dangling_only(self):
+        self.init()
+        self.write_ledger([self.entry("assets/gone.png")])
+        result = al.audit(self.project, self.ledger())
+        self.assertEqual(result["dangling_entries"],
+                         ["assets/gone.png"])
+        self.assertEqual(result["empty_entries"], [])
+        code, _out, _err = self.run_cmd("scan", self.project)
+        self.assertEqual(code, 1)
+
+    def test_text_glob_not_empty_warning(self):
+        self.init()
+        self.write_asset("docs/story.txt")
+        self.write_ledger([self.entry("docs/**", kind="text")])
+        result = al.audit(self.project, self.ledger())
+        self.assertEqual(result["empty_entries"], [])
+
+    def test_show_path_default_folder_name_only(self):
+        self.make_glob_project()
+        for cmd in ("scan", "stats"):
+            code, out, _err = self.run_cmd(cmd, self.project)
+            self.assertEqual(code, 0)
+            self.assertIn(f"project: {self.project.name}\n", out)
+            self.assertNotIn(str(self.project), out)
+            code, out, _err = self.run_cmd(
+                cmd, self.project, "--show-path")
+            self.assertEqual(code, 0)
+            self.assertIn(f"project: {self.project}\n", out)
+
+    def test_show_path_config_and_cli_override(self):
+        self.make_glob_project()
+        (self.project / al.CONFIG_NAME).write_text(
+            json.dumps({"show_path": True}), encoding="utf-8")
+        code, out, _err = self.run_cmd("scan", self.project)
+        self.assertEqual(code, 0)
+        self.assertIn(f"project: {self.project}\n", out)
+        code, out, _err = self.run_cmd(
+            "scan", self.project, "--no-show-path")
+        self.assertEqual(code, 0)
+        self.assertNotIn(str(self.project), out)
+        (self.project / al.CONFIG_NAME).write_text(
+            json.dumps({"show_path": "yes"}), encoding="utf-8")
+        code, _out, err = self.run_cmd("scan", self.project)
+        self.assertEqual(code, 2)
+        self.assertIn("'show_path' must be true or false", err)
+
+
+class TestMixedKindBreakdown(LedgerTestCase):
+    """Improvement item 3: estimated kind breakdown for mixed entries."""
+
+    def entry(self, path, **kw):
+        base = {"path": path, "kind": "mixed", "origin": "ai-generated",
+                "tool": "GenTool", "model": "v1", "license": "Commercial",
+                "credit": "", "source_url": "", "human_edited": False,
+                "notes": ""}
+        base.update(kw)
+        return base
+
+    def write_ledger(self, entries):
+        (self.project / al.LEDGER_NAME).write_text(json.dumps(
+            {"schema_version": al.SCHEMA_VERSION, "project": "x",
+             "entries": entries}), encoding="utf-8")
+
+    def run_cmd(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main([str(a) for a in args])
+        return code, out.getvalue(), err.getvalue()
+
+    def make_mixed_project(self):
+        self.init()
+        for rel in ("assets/gen/a.glb", "assets/gen/b.glb",
+                    "assets/gen/c.png", "assets/gen/d.png",
+                    "assets/gen/e.png", "assets/gen/f.wav",
+                    "assets/own.png"):
+            self.write_asset(rel)
+        self.write_ledger([
+            self.entry("assets/gen/**"),
+            self.entry("assets/own.png", kind="texture",
+                       origin="self-made", tool="", model="",
+                       license="CC0-1.0"),
+        ])
+
+    def test_audit_estimates_breakdown(self):
+        self.make_mixed_project()
+        result = al.audit(self.project, self.ledger())
+        self.assertEqual(
+            result["entry_kind_breakdowns"],
+            {"assets/gen/**": {"texture": 3, "model": 2, "audio": 1}})
+        self.assertEqual(result["entry_file_counts"]["assets/gen/**"], 6)
+
+    def test_disclosure_html_json_show_breakdown(self):
+        self.make_mixed_project()
+        code, _out, _err = self.run_cmd("report", self.project)
+        self.assertEqual(code, 0)
+        text = (self.project / "STEAM_AI_DISCLOSURE.md").read_text(
+            encoding="utf-8")
+        self.assertIn("mixed assets (1 recorded item(s), "
+                      "covering 6 file(s): 1 AI-generated; estimated "
+                      "kind breakdown by file extension: "
+                      "texture 3, model 2, audio 1)", text)
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "html")
+        self.assertEqual(code, 0)
+        html_text = (self.project / al.HTML_REPORT_NAME).read_text(
+            encoding="utf-8")
+        self.assertIn("mixed (estimated: texture 3, model 2, audio 1)",
+                      html_text)
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json")
+        self.assertEqual(code, 0)
+        data = json.loads((self.project / al.JSON_REPORT_NAME).read_text(
+            encoding="utf-8"))
+        group = data["ai_disclosure"]["groups"][0]
+        self.assertEqual(group["kind"], "mixed")
+        self.assertEqual(group["kind_breakdown"],
+                         {"texture": 3, "model": 2, "audio": 1})
+        self.assertEqual(data["schema_version"], 1)
+
+    def test_stats_by_kind_files_splits_mixed(self):
+        self.make_mixed_project()
+        code, out, _err = self.run_cmd("stats", self.project, "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        # Entry basis keeps one mixed item; file basis splits it and
+        # adds the self-made texture file (3 + 1).
+        self.assertEqual(data["by_kind"]["mixed"], 1)
+        self.assertEqual(data["by_kind_files"]["texture"], 4)
+        self.assertEqual(data["by_kind_files"]["model"], 2)
+        self.assertEqual(data["by_kind_files"]["audio"], 1)
+        self.assertEqual(data["by_kind_files"]["mixed"], 0)
+        code, out, _err = self.run_cmd("stats", self.project)
+        self.assertEqual(code, 0)
+        self.assertIn("texture: 1 (50.0%) (by files: 4, 57.1%)", out)
+        self.assertIn("mixed: 1 (50.0%) (by files: 0, 0.0%)", out)
+
+    def test_single_kind_unchanged(self):
+        self.init()
+        self.write_asset("assets/hero.glb")
+        self.write_ledger([self.entry("assets/hero.glb", kind="model")])
+        result = al.audit(self.project, self.ledger())
+        self.assertEqual(result["entry_kind_breakdowns"], {})
+        code, _out, _err = self.run_cmd("report", self.project)
+        self.assertEqual(code, 0)
+        text = (self.project / "STEAM_AI_DISCLOSURE.md").read_text(
+            encoding="utf-8")
+        self.assertIn("model assets (1 recorded item(s):", text)
+        self.assertNotIn("estimated kind breakdown", text)
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json")
+        self.assertEqual(code, 0)
+        data = json.loads((self.project / al.JSON_REPORT_NAME).read_text(
+            encoding="utf-8"))
+        self.assertEqual(
+            data["ai_disclosure"]["groups"][0]["kind_breakdown"], {})
+        # Without audit data the disclosure keeps the old wording.
+        text = al.render_steam_disclosure(self.ledger())
+        self.assertNotIn("estimated kind breakdown", text)
