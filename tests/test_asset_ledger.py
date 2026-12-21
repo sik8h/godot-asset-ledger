@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -417,10 +418,10 @@ class TestCsv(LedgerTestCase):
         self.seed()
         csv_path = self.write_csv(
             self.HEADER + "\n"
-            "assets/hero.png,texture,self-made,,,Own work,,,false,\n"
-            "assets/new.glb,model,ai-generated,GenTool,v2,Commercial,,,"
+            "assets/hero.png,texture,self-made,,,Own work,,,,,false,\n"
+            "assets/new.glb,model,ai-generated,GenTool,v2,Commercial,,,,,"
             "yes,\n"
-            "assets/new.glb,model,ai-generated,GenTool,v2,Commercial,,,"
+            "assets/new.glb,model,ai-generated,GenTool,v2,Commercial,,,,,"
             "yes,\n")
         code = al.main(["add", "--from-csv", str(csv_path),
                         "--project", str(self.project)])
@@ -450,8 +451,8 @@ class TestCsv(LedgerTestCase):
         self.init()
         csv_path = self.write_csv(
             self.HEADER + "\n"
-            "assets/ok.png,texture,self-made,,,Own work,,,false,\n"
-            "assets/bad.png,texture,ai,,,Own work,,,false,\n")
+            "assets/ok.png,texture,self-made,,,Own work,,,,,false,\n"
+            "assets/bad.png,texture,ai,,,Own work,,,,,false,\n")
         code, err = self.run_quiet(
             ["add", "--from-csv", str(csv_path),
              "--project", str(self.project)])
@@ -463,9 +464,9 @@ class TestCsv(LedgerTestCase):
     def test_import_invalid_kind_and_bool_report_row(self):
         self.init()
         for row, needle in (
-                ("assets/a.png,sprite,self-made,,,Own,,,false,",
+                ("assets/a.png,sprite,self-made,,,Own,,,,,false,",
                  "invalid kind"),
-                ("assets/a.png,texture,self-made,,,Own,,,maybe,",
+                ("assets/a.png,texture,self-made,,,Own,,,,,maybe,",
                  "invalid human_edited")):
             csv_path = self.write_csv(self.HEADER + "\n" + row + "\n")
             code, err = self.run_quiet(
@@ -482,7 +483,7 @@ class TestCsv(LedgerTestCase):
                 ("origin,kind\nself-made,texture\n", "no 'path' column"),
                 ("path,bogus\nassets/a.png,x\n", "unknown column"),
                 ("", "empty"),
-                (self.HEADER + "\n,texture,self-made,,,Own,,,false,\n",
+                (self.HEADER + "\n,texture,self-made,,,Own,,,,,false,\n",
                  "'path' is empty")):
             csv_path = self.write_csv(text)
             code, err = self.run_quiet(
@@ -727,6 +728,96 @@ class TestGlobMatching(unittest.TestCase):
             self.assertEqual(al.entry_matches(pattern, path), expected,
                              f"{pattern} vs {path}")
 
+    # Invalid character classes (fuzz audit 2026-12-20b): a reversed
+    # range such as [z-a] used to crash re.compile with a traceback
+    # and exit 1 instead of the friendly exit 2.
+    INVALID_GLOBS = [
+        "[z-a].png", "[b-a]", "[9-0]", "[!z-a]", "[^z-a]",
+        "**/[z-a].png", "x[z-a]y/*.png", "[z-a][y-b]",
+        "[a-\\]", "[a-\\-z]", "[\\w-\\d]", "[\\d-\\w]",
+    ]
+
+    def test_invalid_globs_raise_ledger_error(self):
+        for pattern in self.INVALID_GLOBS:
+            for ignore_case in (False, True):
+                with self.assertRaises(al.LedgerError,
+                                       msg=pattern) as ctx:
+                    al.glob_to_regex(pattern, ignore_case=ignore_case)
+                self.assertIn(repr(pattern), str(ctx.exception))
+
+    def test_odd_but_valid_globs_still_compile(self):
+        cases = [
+            ("[z-a", "[z-a", True),      # unclosed bracket is literal
+            ("[[]", "[", True),
+            ("[[]x[]].png", "[x].png", True),
+            ("[]]", "]", True),
+            ("[!]a", "[!]a", True),      # no closing bracket: literal
+            ("[a-].png", "-.png", True),
+            ("[-a].png", "a.png", True),
+            ("[--0].png", "-.png", True),
+            ("[\\-a].png", "\\.png", True),  # range from backslash to a
+            ("[[:alpha:]].png", "a].png", True),
+        ]
+        for pattern, path, expected in cases:
+            self.assertEqual(al.entry_matches(pattern, path), expected,
+                             f"{pattern} vs {path}")
+
+
+class TestInvalidGlobCli(LedgerTestCase):
+    def run_cli(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def write_ledger(self, path_value):
+        ledger_path = self.project / al.LEDGER_NAME
+        ledger_path.write_text(json.dumps({
+            "schema_version": al.SCHEMA_VERSION,
+            "project": "test",
+            "entries": [{
+                "path": path_value, "kind": "texture",
+                "origin": "self-made", "tool": "", "model": "",
+                "license": "MIT", "credit": "", "source_url": "",
+                "human_edited": False, "notes": "",
+            }],
+        }), encoding="utf-8")
+        return ledger_path
+
+    def test_scan_invalid_glob_exit_2_no_traceback(self):
+        ledger_path = self.write_ledger("[z-a].png")
+        before = ledger_path.read_bytes()
+        code, _out, err = self.run_cli(["scan", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("[z-a].png", err)
+        self.assertEqual(ledger_path.read_bytes(), before)
+
+    def test_report_invalid_glob_exit_2(self):
+        self.write_ledger("[9-0].png")
+        code, _out, err = self.run_cli(["report", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+
+    def test_add_invalid_glob_rejected(self):
+        self.init()
+        code, _out, err = self.run_cli([
+            "add", str(self.project), "[z-a].png",
+            "--kind", "texture", "--origin", "self-made",
+            "--license", "MIT"])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(self.ledger()["entries"], [])
+
+    def test_config_exclude_invalid_glob_exit_2(self):
+        self.write_ledger("assets/a.png")
+        (self.project / al.CONFIG_NAME).write_text(json.dumps(
+            {"exclude": ["[z-a]"]}), encoding="utf-8")
+        code, _out, err = self.run_cli(["scan", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("exclude", err)
 
 
 class TestSecurityFixes(LedgerTestCase):
@@ -957,6 +1048,26 @@ class TestHtmlReport(LedgerTestCase):
         for name in ("STEAM_AI_DISCLOSURE.md", "CREDITS.md", "AUDIT.md"):
             self.assertFalse((self.project / name).exists(), name)
 
+    def test_html_entries_table_headers_not_crushed(self):
+        # Regression: the ten-column entries table squeezed short
+        # columns so headers wrapped mid-word (model -> mod/el,
+        # human_edited -> human_e/dited) even at desktop width.
+        al.main(["report", str(self.project), "--format", "html"])
+        text = self.html_text()
+        self.assertIn('<div class="table-wrap">'
+                      '<table class="entries"><colgroup>', text)
+        self.assertIn("table.entries { min-width: 68rem; "
+                      "table-layout: fixed; }", text)
+        self.assertIn("white-space: nowrap", text)
+        self.assertIn(".table-wrap { overflow-x: auto;", text)
+        for field in al.ENTRY_FIELDS:
+            self.assertIn(f"<th>{field}</th>", text)
+        # Column shares cover the full table width.
+        shares = [float(s) for s in
+                  re.findall(r'<col style="width:([\d.]+)%">', text)]
+        self.assertEqual(len(shares), len(al.ENTRY_FIELDS))
+        self.assertAlmostEqual(sum(shares), 100.0, delta=0.5)
+
     def test_html_no_external_resources_or_scripts(self):
         al.main(["report", str(self.project), "--format", "html"])
         text = self.html_text()
@@ -1131,6 +1242,33 @@ class TestJsonReport(LedgerTestCase):
         self.assertFalse(ai["has_ai_content"])
         self.assertEqual(ai["total_ai_entries"], 0)
         self.assertEqual(ai["groups"], [])
+
+    def test_json_report_audits_once_and_stats_identical(self):
+        # Regression: cmd_report ran audit(), then compute_stats ran
+        # audit() again for the JSON statistics (double project walk).
+        ledger = al.load_ledger(self.project / al.LEDGER_NAME)
+        expected = al.compute_stats(self.project, ledger)
+        result = al.audit(self.project, ledger)
+        self.assertEqual(
+            al.compute_stats(self.project, ledger,
+                             audit_result=result),
+            expected)
+        calls = []
+        real_audit = al.audit
+
+        def counting_audit(*args, **kwargs):
+            calls.append(args)
+            return real_audit(*args, **kwargs)
+
+        al.audit = counting_audit
+        try:
+            code = al.main(["report", str(self.project),
+                            "--format", "json"])
+        finally:
+            al.audit = real_audit
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.json_report()["statistics"], expected)
 
     def test_json_out_dir_and_symlink_refusal(self):
         out = self.project / "out"
@@ -1607,6 +1745,53 @@ class TestLicenseWarnings(LedgerTestCase):
         self.assertIsNone(al.license_suggestion(""))
         self.assertIsNone(al.license_suggestion("BSD-3-Clause"))
 
+    def test_expanded_spdx_ids_do_not_warn(self):
+        # Identifiers beyond the original short list (fonts, data,
+        # older CC versions, source-available) are exact spellings.
+        self.assertGreaterEqual(len(al.SPDX_LICENSE_IDS), 80)
+        for license_ in [
+                "WTFPL", "Artistic-2.0", "BSD-1-Clause",
+                "BSD-4-Clause", "BlueOak-1.0.0", "curl", "FTL",
+                "Libpng", "PostgreSQL", "Python-2.0", "X11",
+                "CDDL-1.0", "MS-PL", "OSL-3.0", "SSPL-1.0",
+                "Elastic-2.0", "BUSL-1.1",
+                "CC-BY-2.5", "CC-BY-SA-2.5", "CC-BY-NC-3.0",
+                "CC-PDM-1.0", "ODbL-1.0", "PDDL-1.0",
+                "OFL-1.0", "Ubuntu-font-1.0", "IPA",
+                "GPL-1.0-or-later", "LGPL-2.0-only",
+                "AGPL-1.0-only", "GFDL-1.3-or-later"]:
+            self.assertIsNone(al.license_suggestion(license_),
+                              license_)
+
+    def test_with_exception_expressions_do_not_warn(self):
+        for license_ in [
+                "GPL-2.0-only WITH Classpath-exception-2.0",
+                "Apache-2.0 WITH LLVM-exception",
+                "GPL-3.0-or-later WITH Font-exception-2.0",
+                "(MIT OR GPL-2.0-only) AND "
+                "GPL-2.0-only WITH Classpath-exception-2.0"]:
+            self.assertIsNone(al.license_suggestion(license_),
+                              license_)
+
+    def test_new_near_miss_aliases_suggest(self):
+        cases = {
+            "GPL-3.0": "GPL-3.0-only",
+            "GPL-3.0+": "GPL-3.0-or-later",
+            "LGPL-2.1+": "LGPL-2.1-or-later",
+            "AGPL-3.0": "AGPL-3.0-only",
+            "BSD 4": "BSD-4-Clause",
+            "CDDL": "CDDL-1.0",
+            "SSPL": "SSPL-1.0",
+            "Python": "Python-2.0",
+            "CC PDM": "CC-PDM-1.0",
+            "GFDL 1.3": "GFDL-1.3-or-later",
+            "wtfpl": "WTFPL",
+            "artistic 2.0": "Artistic-2.0",
+        }
+        for given, expected in cases.items():
+            self.assertEqual(al.license_suggestion(given), expected,
+                             given)
+
 
 class TestRemoveUpdate(LedgerTestCase):
     def entry(self, path, **kw):
@@ -1837,12 +2022,19 @@ class TestList(LedgerTestCase):
         entries = [
             self.entry("assets/hero.png", origin="ai-generated",
                        tool="Tripo", model="v2",
-                       license="Commercial use (tool terms)"),
+                       license="Commercial use (tool terms)",
+                       credit="Hero by Tripo",
+                       attribution_required=False,
+                       license_checked_on="2026-12-20"),
             self.entry("assets/rock.glb", kind="model",
                        origin="ai-assisted", tool="Meshy", model="v1",
-                       license="CC-BY-SA-4.0"),
+                       license="CC-BY-SA-4.0",
+                       attribution_required=True),
             self.entry("assets/theme.ogg", kind="audio",
-                       origin="third-party", license="CC-BY-4.0"),
+                       origin="third-party", license="CC-BY-4.0",
+                       credit="Theme by Someone",
+                       attribution_required=True,
+                       license_checked_on="2026-12-19"),
             self.entry("assets/tree.png", license=""),
             self.entry("assets/ui/**", kind="mixed", license="  "),
         ]
@@ -1936,6 +2128,39 @@ class TestList(LedgerTestCase):
              "--license", "MIT"])
         self.assertEqual(code, 2)
         self.assertIn("--missing-license cannot be combined", err)
+
+    def test_list_missing_credit_filter(self):
+        self.assertEqual(
+            self.paths(self.list_json("--missing-credit")),
+            ["assets/rock.glb", "assets/tree.png", "assets/ui/**"])
+
+    def test_list_attribution_required_filters(self):
+        self.assertEqual(
+            self.paths(self.list_json(
+                "--attribution-required", "yes")),
+            ["assets/rock.glb", "assets/theme.ogg"])
+        self.assertEqual(
+            self.paths(self.list_json(
+                "--attribution-required", "no")),
+            ["assets/hero.png"])
+        self.assertEqual(
+            self.paths(self.list_json(
+                "--attribution-required", "unknown")),
+            ["assets/tree.png", "assets/ui/**"])
+
+    def test_list_missing_license_checked_on_filter(self):
+        self.assertEqual(
+            self.paths(self.list_json(
+                "--missing-license-checked-on")),
+            ["assets/rock.glb", "assets/tree.png", "assets/ui/**"])
+
+    def test_list_evidence_filters_combine_with_and(self):
+        # The scan failure set: attribution required but no credit.
+        self.assertEqual(
+            self.paths(self.list_json(
+                "--attribution-required", "yes",
+                "--missing-credit")),
+            ["assets/rock.glb"])
 
     def test_list_missing_ledger_exit_2(self):
         code, _out, err = self.run_cmd(
@@ -2640,3 +2865,991 @@ class TestMixedKindBreakdown(LedgerTestCase):
         # Without audit data the disclosure keeps the old wording.
         text = al.render_steam_disclosure(self.ledger())
         self.assertNotIn("estimated kind breakdown", text)
+
+
+class TestPluginListButton(unittest.TestCase):
+    """Static wiring check for the editor plugin's List button.
+
+    The button itself is exercised headlessly in Godot; this guards
+    against the wiring being dropped in an edit.
+    """
+
+    def test_list_button_wiring(self):
+        plugin = (Path(__file__).resolve().parent.parent
+                  / "addons" / "godot_asset_ledger" / "plugin.gd")
+        text = plugin.read_text(encoding="utf-8")
+        self.assertIn('_list_button.text = "List"', text)
+        self.assertIn(
+            "_list_button.pressed.connect(_on_list_pressed)", text)
+        self.assertIn('func _on_list_pressed() -> void:\n'
+                      '\t_run_command("list")', text)
+        self.assertIn("_list_button.disabled = disabled", text)
+
+class TestSurrogateAndAtomicWrites(LedgerTestCase):
+    """Fuzz-audit 2026-12-19: lone surrogates must not crash or
+    destroy the existing ledger file."""
+
+    def write_raw_ledger(self, text):
+        path = self.project / al.LEDGER_NAME
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def run_cmd(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_lone_surrogate_in_entry_path_rejected_exit_2(self):
+        path = self.write_raw_ledger(
+            '{"schema_version":1,"project":"repro","entries":['
+            '{"path":"\\ud800.png","kind":"texture",'
+            '"origin":"self-made","license":"MIT"}]}')
+        before = path.read_bytes()
+        for argv in (["scan", str(self.project)],
+                     ["export-csv", str(self.project)],
+                     ["report", str(self.project)]):
+            code, _out, err = self.run_cmd(argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("surrogate", err.lower(), argv)
+            self.assertNotIn("Traceback", err, argv)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_lone_surrogate_in_notes_rejected_and_ledger_kept(self):
+        path = self.write_raw_ledger(
+            '{"schema_version":1,"project":"repro","entries":['
+            '{"path":"assets/hero.png","kind":"texture",'
+            '"origin":"self-made","license":"MIT",'
+            '"notes":"bad \\udfff"},'
+            '{"path":"assets/old.png","kind":"texture",'
+            '"origin":"self-made","license":"MIT"}]}')
+        before = path.read_bytes()
+        self.assertGreater(len(before), 0)
+        code, _out, err = self.run_cmd(
+            ["remove", "assets/old.png", "--project", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("surrogate", err.lower())
+        # The data-loss bug: the ledger must not be truncated.
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_lone_surrogate_in_project_name_rejected(self):
+        self.write_raw_ledger(
+            '{"schema_version":1,"project":"bad \\ud800","entries":[]}')
+        code, _out, err = self.run_cmd(["scan", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("surrogate", err.lower())
+
+    def test_lone_surrogate_in_config_rejected_exit_2(self):
+        self.init()
+        config = self.project / al.CONFIG_NAME
+        config.write_text(
+            '{"exclude": ["bad \\ud800/**"]}', encoding="utf-8")
+        before = config.read_bytes()
+        code, _out, err = self.run_cmd(["scan", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("surrogate", err.lower())
+        self.assertIn("config.exclude[0]", err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_lone_surrogate_in_config_key_rejected_exit_2(self):
+        self.init()
+        (self.project / al.CONFIG_NAME).write_text(
+            '{"bad \\udfff": true}', encoding="utf-8")
+        code, _out, err = self.run_cmd(["scan", str(self.project)])
+        self.assertEqual(code, 2)
+        self.assertIn("surrogate", err.lower())
+        self.assertIn("config key", err)
+
+    def test_lone_surrogate_in_baseline_rejected_exit_2(self):
+        self.init()
+        baseline = self.project / "baseline.json"
+        baseline.write_text(
+            '{"schema_version":1,"problems":['
+            '{"kind":"unrecorded_files","path":"bad \\ud800.png"}]}',
+            encoding="utf-8")
+        before = baseline.read_bytes()
+        code, _out, err = self.run_cmd(
+            ["scan", str(self.project), "--baseline", str(baseline)])
+        self.assertEqual(code, 2)
+        self.assertIn("surrogate", err.lower())
+        self.assertIn("baseline.problems[0].path", err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(baseline.read_bytes(), before)
+
+    def test_valid_surrogate_pair_in_config_and_baseline_accepted(self):
+        self.init()
+        (self.project / al.CONFIG_NAME).write_text(
+            '{"exclude": ["ok \\ud83d\\ude00/**"]}', encoding="utf-8")
+        baseline = self.project / "baseline.json"
+        baseline.write_text(
+            '{"schema_version":1,"problems":['
+            '{"kind":"unrecorded_files",'
+            '"path":"ok \\ud83d\\ude00.png"}]}', encoding="utf-8")
+        code, _out, _err = self.run_cmd(
+            ["scan", str(self.project), "--baseline", str(baseline)])
+        self.assertEqual(code, 0)
+
+    def test_valid_surrogate_pair_still_accepted(self):
+        # A proper pair in JSON is one astral character, not lone.
+        self.write_asset("assets/hero.png")
+        self.write_raw_ledger(
+            '{"schema_version":1,"project":"ok \\ud83d\\ude00",'
+            '"entries":[{"path":"assets/hero.png","kind":"texture",'
+            '"origin":"self-made","license":"MIT",'
+            '"notes":"\\ud83d\\ude00"}]}')
+        code, _out, _err = self.run_cmd(["scan", str(self.project)])
+        self.assertEqual(code, 0)
+
+    def test_write_encode_failure_keeps_existing_file(self):
+        target = self.project / "out.txt"
+        target.write_text("ORIGINAL", encoding="utf-8")
+        with self.assertRaises(al.LedgerError):
+            al.write_text_no_symlink(target, "bad \ud800 text")
+        self.assertEqual(target.read_text(encoding="utf-8"), "ORIGINAL")
+        # No temporary files left behind.
+        self.assertEqual(
+            [p.name for p in self.project.iterdir()], ["out.txt"])
+
+    def test_atomic_write_replaces_and_preserves_mode(self):
+        target = self.project / "out.txt"
+        target.write_text("old", encoding="utf-8")
+        os.chmod(target, 0o640)
+        al.write_text_no_symlink(target, "new\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "new\n")
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
+        self.assertEqual(
+            [p.name for p in self.project.iterdir()], ["out.txt"])
+
+    def test_atomic_write_new_file_and_csv_newline(self):
+        target = self.project / "sub" / "out.csv"
+        target.parent.mkdir()
+        al.write_text_no_symlink(target, "a,b\r\n1,2\r\n", newline="")
+        self.assertEqual(target.read_bytes(), b"a,b\r\n1,2\r\n")
+
+
+class TestWalkProjectPaths(LedgerTestCase):
+    """walk_project relative paths (string-prefix computation).
+
+    Output must stay identical to the old Path.relative_to version:
+    POSIX-style, sorted, default dirs excluded, extra excludes
+    applied to files and directories alike.
+    """
+
+    def setUp(self):
+        super().setUp()
+        for rel in ("top.png", "assets/hero.png", "assets/deep/bgm.ogg",
+                    "assets/deep/notes.txt", "vendor/lib.png",
+                    "a/vendor/nested.png", ".godot/cache.png",
+                    ".git/objects/blob.png"):
+            self.write_asset(rel)
+
+    def test_walk_output_identity(self):
+        assets, all_files = al.walk_project(self.project)
+        self.assertEqual(assets, [
+            "a/vendor/nested.png", "assets/deep/bgm.ogg",
+            "assets/hero.png", "top.png", "vendor/lib.png"])
+        self.assertEqual(all_files, [
+            "a/vendor/nested.png", "assets/deep/bgm.ogg",
+            "assets/deep/notes.txt", "assets/hero.png", "top.png",
+            "vendor/lib.png"])
+
+    def test_walk_excludes_plain_name_any_depth(self):
+        assets, all_files = al.walk_project(self.project, ["vendor"])
+        self.assertEqual(assets, ["assets/deep/bgm.ogg",
+                                  "assets/hero.png", "top.png"])
+        self.assertNotIn("a/vendor/nested.png", all_files)
+
+    def test_walk_excludes_glob(self):
+        assets, _all = al.walk_project(self.project, ["assets/deep/**"])
+        self.assertNotIn("assets/deep/bgm.ogg", assets)
+        self.assertIn("assets/hero.png", assets)
+
+    def test_walk_trailing_slash_and_dot_roots(self):
+        expected = al.walk_project(self.project)
+        self.assertEqual(
+            al.walk_project(Path(str(self.project) + os.sep)), expected)
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.project)
+            self.assertEqual(al.walk_project(Path(".")), expected)
+            self.assertEqual(al.walk_project(Path("./assets")),
+                             (["deep/bgm.ogg", "hero.png"],
+                              ["deep/bgm.ogg", "deep/notes.txt",
+                               "hero.png"]))
+        finally:
+            os.chdir(cwd)
+
+
+class TestGlobCandidateNarrowing(LedgerTestCase):
+    """Glob literal-prefix candidate narrowing (bottleneck 2b).
+
+    Narrowed matching must return exactly what matching every path
+    against every glob returned before, including case-insensitive
+    (Windows) spellings and the exotic-i fallback.
+    """
+
+    PATHS = sorted([
+        "Assets/Hero.PNG",
+        "assets/cat0/pack000/file000.png",
+        "assets/cat0/pack000/file001.glb",
+        "assets/cat0/pack001/file000.png",
+        "assets/cat1/pack000/file000.png",
+        "assets/hero.png",
+        "assets/notes/readme.txt",
+        "images/icon.png",
+        "images/İstanbul.png",
+        "images/ıspanak.png",
+        "sounds/bgm.ogg",
+        "자산/그림.png",
+    ])
+
+    PATTERNS = [
+        "assets/cat0/**",
+        "ASSETS/**",
+        "assets/cat*/**",
+        "assets/*.png",
+        "assets/her?.png",
+        "assets/[h]ero.png",
+        "**/*.png",
+        "images/**",
+        "images/İ*",
+        "자산/**",
+        "nomatch/**",
+        "assets/notes/**",
+    ]
+
+    def test_narrowed_matches_equal_brute_force(self):
+        index = al._GlobCandidates(self.PATHS)
+        for pattern in self.PATTERNS:
+            brute = [p for p in self.PATHS
+                     if al.entry_matches(pattern, p)]
+            exact = al.glob_to_regex(pattern)
+            folded = al.glob_to_regex(pattern, ignore_case=True)
+            narrowed = [p for p in index.candidates(pattern)
+                        if exact.match(p) or folded.match(p)]
+            self.assertEqual(narrowed, brute, pattern)
+
+    def test_candidates_actually_narrow_and_fall_back(self):
+        index = al._GlobCandidates(self.PATHS)
+        narrowed = index.candidates("assets/cat0/**")
+        self.assertLess(len(narrowed), len(self.PATHS))
+        self.assertIn("assets/cat0/pack000/file000.png", narrowed)
+        # No literal prefix: nothing to narrow by.
+        self.assertEqual(index.candidates("**/*.png"), self.PATHS)
+        # Exotic-i paths present + i in prefix: full-list fallback so
+        # the case-insensitive match cannot be missed.
+        self.assertEqual(index.candidates("images/**"), self.PATHS)
+        self.assertEqual(al._glob_literal_prefix("assets/cat*/**"),
+                         "assets/cat")
+        self.assertEqual(al._glob_literal_prefix("**/*.png"), "")
+
+    def test_audit_output_identity(self):
+        for rel in ("assets/gen/a.glb", "assets/gen/b.png",
+                    "assets/gen/sub/c.ogg", "Assets/Hero.PNG",
+                    "docs/readme.txt", "loose.png"):
+            self.write_asset(rel)
+        ledger = {"entries": [
+            al.new_entry("assets/gen/**", kind="mixed",
+                         origin="third-party", license_="MIT"),
+            al.new_entry("ASSETS/hero.png", origin="third-party",
+                         license_="MIT"),
+            al.new_entry("docs/**", kind="mixed",
+                         origin="third-party", license_="MIT"),
+            al.new_entry("missing/**", origin="third-party",
+                         license_="MIT"),
+        ]}
+        result = al.audit(self.project, ledger)
+        self.assertEqual(result["unrecorded_files"], ["loose.png"])
+        self.assertEqual(result["dangling_entries"], ["missing/**"])
+        self.assertEqual(result["empty_entries"], ["docs/**"])
+        self.assertEqual(result["entry_file_counts"], {
+            "assets/gen/**": 3,
+            "ASSETS/hero.png": 1,
+            "docs/**": 0,
+            "missing/**": 0,
+        })
+        self.assertEqual(result["entry_kind_breakdowns"], {
+            "assets/gen/**": {"texture": 1, "model": 1, "audio": 1},
+        })
+
+
+class TestFinalDisclosure(LedgerTestCase):
+    """Confirmed ai-disclosure.md (ecosystem link stage 1)."""
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.write_asset("assets/hero.png")
+        code = al.main(["add", "assets/hero.png", "--project",
+                        str(self.project), "--origin", "ai-generated",
+                        "--tool", "GenTool", "--model", "v1",
+                        "--license", "Commercial",
+                        "--notes", "TODO internal note"])
+        self.assertEqual(code, 0)
+
+    def run_cmd(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main([str(a) for a in args])
+        return code, out.getvalue(), err.getvalue()
+
+    def final_text(self):
+        return (self.project / al.FINAL_DISCLOSURE_NAME).read_text(
+            encoding="utf-8")
+
+    def test_no_answers_no_final_file(self):
+        code, _out, _err = self.run_cmd("report", self.project)
+        self.assertEqual(code, 0)
+        self.assertFalse(
+            (self.project / al.FINAL_DISCLOSURE_NAME).exists())
+        worksheet = (self.project / "STEAM_AI_DISCLOSURE.md").read_text(
+            encoding="utf-8")
+        self.assertIn("- [ ]", worksheet)
+
+    def test_confirmed_answers_write_final_without_placeholders(self):
+        code, out, _err = self.run_cmd(
+            "report", self.project,
+            "--live-generated", "no", "--store-ai", "no")
+        self.assertEqual(code, 0)
+        self.assertIn(al.FINAL_DISCLOSURE_NAME, out)
+        text = self.final_text()
+        self.assertIn("Pre-generated AI content ships", text)
+        self.assertIn("Live-generated: none.", text)
+        self.assertIn("created by the developer by hand", text)
+        # No worksheet leftovers, no internal notes, no paths.
+        for marker in ("- [ ]", "____", "TODO", "assets/hero.png",
+                       "confirm before submitting"):
+            self.assertNotIn(marker, text)
+
+    def test_live_and_store_yes_include_confirmed_text(self):
+        code, _out, _err = self.run_cmd(
+            "report", self.project,
+            "--live-generated", "yes",
+            "--guardrails", "A blocklist filter screens every "
+                            "generated line before it is shown.",
+            "--store-ai", "yes",
+            "--store-ai-details", "Capsule background made with "
+                                  "GenTool v1, edited by hand.")
+        self.assertEqual(code, 0)
+        text = self.final_text()
+        self.assertIn("generates content with AI while it runs "
+                      "(live-generated)", text)
+        self.assertIn("Guardrails: A blocklist filter", text)
+        self.assertIn("AI tools were used for store or marketing "
+                      "materials.", text)
+        self.assertIn("Capsule background made with GenTool v1", text)
+        self.assertNotIn("Live-generated: none", text)
+
+    def test_partial_or_inconsistent_answers_exit_2_no_files(self):
+        cases = [
+            ["--live-generated", "no"],
+            ["--store-ai", "yes",
+             "--store-ai-details", "Capsule made with GenTool."],
+            ["--live-generated", "yes", "--store-ai", "no"],
+            ["--live-generated", "no", "--store-ai", "yes"],
+            ["--live-generated", "no", "--store-ai", "no",
+             "--guardrails", "A filter."],
+            ["--live-generated", "yes", "--store-ai", "no",
+             "--guardrails", "TODO write this"],
+        ]
+        for extra in cases:
+            code, _out, err = self.run_cmd(
+                "report", self.project, *extra)
+            self.assertEqual(code, 2, extra)
+            self.assertTrue(err.strip(), extra)
+            self.assertFalse(
+                (self.project / al.FINAL_DISCLOSURE_NAME).exists(),
+                extra)
+            self.assertFalse(
+                (self.project / "STEAM_AI_DISCLOSURE.md").exists(),
+                extra)
+
+    def test_config_answers_and_cli_override(self):
+        (self.project / al.CONFIG_NAME).write_text(json.dumps({
+            "live_generated": True,
+            "guardrails": "A blocklist filter screens output.",
+            "store_ai": False,
+        }), encoding="utf-8")
+        code, _out, _err = self.run_cmd("report", self.project)
+        self.assertEqual(code, 0)
+        self.assertIn("Guardrails: A blocklist filter",
+                      self.final_text())
+        # CLI answers override the config, including dropping the
+        # config guardrails requirement with live-generated no...
+        # except the config guardrails text then conflicts, which
+        # is an error rather than a silent mix.
+        code, _out, err = self.run_cmd(
+            "report", self.project, "--live-generated", "no")
+        self.assertEqual(code, 2)
+        self.assertIn("guardrails", err)
+
+    def test_invalid_config_answer_types_exit_2(self):
+        for data in ({"live_generated": "yes"},
+                     {"store_ai": 1},
+                     {"guardrails": ["filter"]},
+                     {"store_ai_details": True}):
+            (self.project / al.CONFIG_NAME).write_text(
+                json.dumps(data), encoding="utf-8")
+            code, _out, _err = self.run_cmd("report", self.project)
+            self.assertEqual(code, 2, data)
+
+    def test_final_also_written_with_json_format(self):
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json",
+            "--live-generated", "no", "--store-ai", "no")
+        self.assertEqual(code, 0)
+        self.assertTrue((self.project / "ASSET_LEDGER_REPORT.json")
+                        .exists())
+        self.assertIn("Pre-generated AI content ships",
+                      self.final_text())
+
+    def json_disclosure(self):
+        data = json.loads(
+            (self.project / "ASSET_LEDGER_REPORT.json").read_text(
+                encoding="utf-8"))
+        return data, data["ai_disclosure"]
+
+    def test_json_unconfirmed_answers_are_null(self):
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json")
+        self.assertEqual(code, 0)
+        data, disclosure = self.json_disclosure()
+        # Adding fields keeps schema_version at 1.
+        self.assertEqual(data["schema_version"], 1)
+        self.assertIsNone(disclosure["live_generated"])
+        self.assertIsNone(disclosure["store_ai"])
+        self.assertIsNone(disclosure["guardrails"])
+        self.assertIsNone(disclosure["store_ai_details"])
+        self.assertEqual(
+            len(disclosure["confirm_before_submitting"]), 2)
+
+    def test_json_confirmed_answers_carried_and_checklist_empty(self):
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json",
+            "--live-generated", "yes",
+            "--guardrails", "A blocklist filter screens output.",
+            "--store-ai", "yes",
+            "--store-ai-details", "Capsule made with GenTool v1.")
+        self.assertEqual(code, 0)
+        data, disclosure = self.json_disclosure()
+        self.assertEqual(data["schema_version"], 1)
+        self.assertIs(disclosure["live_generated"], True)
+        self.assertIs(disclosure["store_ai"], True)
+        self.assertEqual(disclosure["guardrails"],
+                         "A blocklist filter screens output.")
+        self.assertEqual(disclosure["store_ai_details"],
+                         "Capsule made with GenTool v1.")
+        self.assertEqual(disclosure["confirm_before_submitting"], [])
+        # Confirmed no answers are false, not null, and the text
+        # fields stay null.
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json",
+            "--live-generated", "no", "--store-ai", "no")
+        self.assertEqual(code, 0)
+        _data, disclosure = self.json_disclosure()
+        self.assertIs(disclosure["live_generated"], False)
+        self.assertIs(disclosure["store_ai"], False)
+        self.assertIsNone(disclosure["guardrails"])
+        self.assertIsNone(disclosure["store_ai_details"])
+        self.assertEqual(disclosure["confirm_before_submitting"], [])
+
+    def test_json_config_answers_carried(self):
+        (self.project / al.CONFIG_NAME).write_text(json.dumps({
+            "live_generated": False, "store_ai": True,
+            "store_ai_details": "Trailer frames made with GenTool.",
+        }), encoding="utf-8")
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json")
+        self.assertEqual(code, 0)
+        _data, disclosure = self.json_disclosure()
+        self.assertIs(disclosure["live_generated"], False)
+        self.assertIs(disclosure["store_ai"], True)
+        self.assertEqual(disclosure["store_ai_details"],
+                         "Trailer frames made with GenTool.")
+        self.assertEqual(disclosure["confirm_before_submitting"], [])
+
+    def test_no_ai_ledger_final_wording(self):
+        data = self.ledger()
+        data["entries"] = []
+        al.save_ledger(self.project / al.LEDGER_NAME, data)
+        (self.project / "assets" / "hero.png").unlink()
+        code, _out, _err = self.run_cmd(
+            "report", self.project,
+            "--live-generated", "no", "--store-ai", "no")
+        self.assertEqual(code, 0)
+        text = self.final_text()
+        self.assertIn("No AI-generated or AI-assisted content "
+                      "ships with the game.", text)
+        self.assertNotIn("Pre-generated", text)
+        self.assertNotIn("Live-generated", text)
+        # Live yes with no pre-generated AI must not carry a
+        # blanket no-AI sentence next to the live declaration.
+        code, _out, _err = self.run_cmd(
+            "report", self.project,
+            "--live-generated", "yes",
+            "--guardrails", "A blocklist filter screens output.",
+            "--store-ai", "no")
+        self.assertEqual(code, 0)
+        text = self.final_text()
+        self.assertIn("Pre-generated: none recorded", text)
+        self.assertNotIn("No AI-generated", text)
+
+
+class TestItchDisclosure(LedgerTestCase):
+    """ITCH_AI_DISCLOSURE.md from the same report flow as Steam."""
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+        for rel in ("assets/hero.png", "assets/theme.ogg",
+                    "assets/dialog.txt"):
+            self.write_asset(rel)
+        data = self.ledger()
+        data["entries"] = [
+            al.new_entry("assets/hero.png", origin="ai-generated",
+                         tool="GenTool", model="v1",
+                         license_="Commercial",
+                         notes="TODO internal note"),
+            al.new_entry("assets/theme.ogg", origin="ai-assisted",
+                         tool="MusicTool", model="m2",
+                         license_="Commercial"),
+            al.new_entry("assets/dialog.txt", kind="text",
+                         origin="ai-assisted", tool="TextTool",
+                         model="t3", license_="Commercial"),
+        ]
+        al.save_ledger(self.project / al.LEDGER_NAME, data)
+
+    def run_cmd(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main([str(a) for a in args])
+        return code, out.getvalue(), err.getvalue()
+
+    def itch_text(self):
+        return (self.project / al.ITCH_DISCLOSURE_NAME).read_text(
+            encoding="utf-8")
+
+    def test_report_writes_itch_file_with_mapped_categories(self):
+        code, out, _err = self.run_cmd("report", self.project)
+        self.assertEqual(code, 0)
+        self.assertIn(al.ITCH_DISCLOSURE_NAME, out)
+        text = self.itch_text()
+        self.assertIn("Generative AI was used: **yes**", text)
+        self.assertIn("- [x] Graphics", text)
+        self.assertIn("- [x] Sound", text)
+        self.assertIn("- [x] Text & Dialog", text)
+        self.assertIn("GenTool", text)
+        self.assertIn("MusicTool", text)
+        self.assertIn("TextTool", text)
+        # Code cannot be derived from the ledger: confirm item,
+        # not a guessed answer.
+        self.assertIn("- [ ] Code — confirm", text)
+        self.assertIn("--itch-code yes/no", text)
+        # Not legal advice + re-check current itch.io wording.
+        self.assertIn("Not legal advice", text)
+        self.assertIn(al.ITCH_DISCLOSURE_URL, text)
+        self.assertIn("current itch.io", text)
+
+    def test_itch_code_yes_and_no(self):
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--itch-code", "yes")
+        self.assertEqual(code, 0)
+        text = self.itch_text()
+        self.assertIn("- [x] Code", text)
+        self.assertIn("Graphics, Sound, Text & Dialog, Code", text)
+        # Answering only --itch-code must not demand the Steam
+        # confirmed answers or write the Steam final file.
+        self.assertFalse(
+            (self.project / al.FINAL_DISCLOSURE_NAME).exists())
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--itch-code", "no")
+        self.assertEqual(code, 0)
+        text = self.itch_text()
+        self.assertIn("- [ ] Code — confirmed no", text)
+        self.assertNotIn("Text & Dialog, Code", text)
+
+    def test_no_ai_entries_code_answer_decides(self):
+        data = self.ledger()
+        data["entries"] = []
+        al.save_ledger(self.project / al.LEDGER_NAME, data)
+        for rel in ("assets/hero.png", "assets/theme.ogg",
+                    "assets/dialog.txt"):
+            (self.project / rel).unlink()
+        # Unanswered code: no blanket no-AI claim.
+        code, _out, _err = self.run_cmd("report", self.project)
+        self.assertEqual(code, 0)
+        text = self.itch_text()
+        self.assertIn("**confirm before submitting**", text)
+        self.assertNotIn("No generative AI tools were used", text)
+        # Confirmed no code + no AI entries: answer no, with the
+        # recorded basis stated.
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--itch-code", "no")
+        self.assertEqual(code, 0)
+        text = self.itch_text()
+        self.assertIn("Generative AI was used: **no**", text)
+        self.assertIn("No generative AI tools were used", text)
+        # Code yes alone still means yes.
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--itch-code", "yes")
+        self.assertEqual(code, 0)
+        text = self.itch_text()
+        self.assertIn("Generative AI was used: **yes**", text)
+        self.assertIn("- [x] Code", text)
+        self.assertIn("following areas: Code.", text)
+
+    def test_unmapped_kinds_need_manual_category(self):
+        ledger = {"schema_version": al.SCHEMA_VERSION,
+                  "project": "test", "entries": [
+                      al.new_entry("assets/ui.ttf", kind="font",
+                                   origin="ai-generated",
+                                   tool="FontTool", model="f1",
+                                   license_="Commercial"),
+                      al.new_entry("assets/blob.bin", kind="other",
+                                   origin="ai-assisted",
+                                   tool="GenTool", model="v1",
+                                   license_="Commercial"),
+                  ]}
+        text = al.render_itch_disclosure(ledger, itch_code=False)
+        self.assertIn("Generative AI was used: **yes**", text)
+        self.assertIn("needing a manual category", text)
+        self.assertIn("assets/ui.ttf", text)
+        self.assertIn("assets/blob.bin", text)
+        self.assertNotIn("- [x] Graphics", text)
+
+    def test_mixed_entry_maps_through_kind_breakdown(self):
+        ledger = {"schema_version": al.SCHEMA_VERSION,
+                  "project": "test", "entries": [
+                      al.new_entry("assets/gen/**", kind="mixed",
+                                   origin="ai-generated",
+                                   tool="GenTool", model="v1",
+                                   license_="Commercial"),
+                  ]}
+        text = al.render_itch_disclosure(
+            ledger, itch_code=False,
+            entry_kind_breakdowns={
+                "assets/gen/**": {"texture": 2, "audio": 1}})
+        self.assertIn("- [x] Graphics", text)
+        self.assertIn("- [x] Sound", text)
+        self.assertNotIn("needing a manual category", text)
+        # Without a breakdown the same entry is unmapped, and a
+        # breakdown containing an unmapped kind stays manual.
+        text = al.render_itch_disclosure(ledger, itch_code=False)
+        self.assertIn("needing a manual category", text)
+        text = al.render_itch_disclosure(
+            ledger, itch_code=False,
+            entry_kind_breakdowns={
+                "assets/gen/**": {"texture": 2, "font": 1}})
+        self.assertIn("- [x] Graphics", text)
+        self.assertIn("needing a manual category", text)
+
+    def test_config_itch_code_and_cli_override(self):
+        (self.project / al.CONFIG_NAME).write_text(
+            json.dumps({"itch_code": True}), encoding="utf-8")
+        code, _out, _err = self.run_cmd("report", self.project)
+        self.assertEqual(code, 0)
+        self.assertIn("- [x] Code", self.itch_text())
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--itch-code", "no")
+        self.assertEqual(code, 0)
+        self.assertIn("- [ ] Code — confirmed no", self.itch_text())
+        # Wrong config type is an error, like the Steam answers.
+        (self.project / al.CONFIG_NAME).write_text(
+            json.dumps({"itch_code": "yes"}), encoding="utf-8")
+        code, _out, _err = self.run_cmd("report", self.project)
+        self.assertEqual(code, 2)
+
+    def test_json_carries_itch_disclosure(self):
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json")
+        self.assertEqual(code, 0)
+        data = json.loads(
+            (self.project / "ASSET_LEDGER_REPORT.json").read_text(
+                encoding="utf-8"))
+        self.assertEqual(data["schema_version"], 1)
+        itch = data["itch_disclosure"]
+        self.assertIs(itch["uses_ai"], True)
+        self.assertEqual(itch["categories"], {
+            "graphics": True, "sound": True,
+            "text_and_dialog": True, "code": None})
+        self.assertEqual(itch["ai_entries"], 3)
+        self.assertEqual(itch["unmapped_paths"], [])
+        self.assertEqual(itch["official_source_url"],
+                         al.ITCH_DISCLOSURE_URL)
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json",
+            "--itch-code", "no")
+        self.assertEqual(code, 0)
+        data = json.loads(
+            (self.project / "ASSET_LEDGER_REPORT.json").read_text(
+                encoding="utf-8"))
+        self.assertIs(
+            data["itch_disclosure"]["categories"]["code"], False)
+
+    def test_paste_block_withheld_until_code_answered(self):
+        # AI entries exist but Code is unanswered: a paste-ready
+        # block listing "the following areas" would assert a
+        # complete list that may still gain Code.
+        code, _out, _err = self.run_cmd("report", self.project)
+        self.assertEqual(code, 0)
+        text = self.itch_text()
+        self.assertIn("No paste-ready text yet", text)
+        self.assertNotIn("```text", text)
+        self.assertNotIn("in the following areas", text)
+        # Answered (either way) with nothing unmapped: emitted.
+        for answer in ("yes", "no"):
+            code, _out, _err = self.run_cmd(
+                "report", self.project, "--itch-code", answer)
+            self.assertEqual(code, 0)
+            text = self.itch_text()
+            self.assertIn("```text", text)
+            self.assertIn("in the following areas", text)
+
+    def test_paste_block_withheld_while_unmapped(self):
+        ledger = {"schema_version": al.SCHEMA_VERSION,
+                  "project": "test", "entries": [
+                      al.new_entry("assets/hero.png",
+                                   origin="ai-generated",
+                                   tool="GenTool", model="v1",
+                                   license_="Commercial"),
+                      al.new_entry("assets/ui.ttf", kind="font",
+                                   origin="ai-generated",
+                                   tool="FontTool", model="f1",
+                                   license_="Commercial"),
+                  ]}
+        # Code answered, but the font item may add an area.
+        text = al.render_itch_disclosure(ledger, itch_code=False)
+        self.assertIn("- [x] Graphics", text)
+        self.assertIn("No paste-ready text yet", text)
+        self.assertNotIn("```text", text)
+        self.assertNotIn("in the following areas", text)
+        # Undecided areas say confirm, not a bare unchecked box.
+        self.assertIn("- [ ] Sound — confirm", text)
+        self.assertIn("- [ ] Text & Dialog — confirm", text)
+
+    def test_json_unmapped_categories_null_not_false(self):
+        data = self.ledger()
+        data["entries"] = [
+            al.new_entry("assets/hero.png", origin="ai-generated",
+                         tool="GenTool", model="v1",
+                         license_="Commercial"),
+            al.new_entry("assets/ui.ttf", kind="font",
+                         origin="ai-generated", tool="FontTool",
+                         model="f1", license_="Commercial"),
+        ]
+        self.write_asset("assets/ui.ttf")
+        for rel in ("assets/theme.ogg", "assets/dialog.txt"):
+            (self.project / rel).unlink()
+        al.save_ledger(self.project / al.LEDGER_NAME, data)
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "json",
+            "--itch-code", "no")
+        self.assertEqual(code, 0)
+        itch = json.loads(
+            (self.project / "ASSET_LEDGER_REPORT.json").read_text(
+                encoding="utf-8"))["itch_disclosure"]
+        # Graphics is decided true; Sound / Text & Dialog are
+        # undecided (null) while an unmapped item exists, never
+        # a guessed false. Code keeps its confirmed false.
+        self.assertEqual(itch["categories"], {
+            "graphics": True, "sound": None,
+            "text_and_dialog": None, "code": False})
+        self.assertEqual(itch["unmapped_paths"], ["assets/ui.ttf"])
+
+    def test_html_carries_itch_summary_and_code_answer(self):
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "html",
+            "--itch-code", "yes")
+        self.assertEqual(code, 0)
+        text = (self.project / al.HTML_REPORT_NAME).read_text(
+            encoding="utf-8")
+        self.assertIn("itch.io AI disclosure summary", text)
+        self.assertIn("Generative AI was used:", text)
+        self.assertIn("<li>Graphics: yes</li>", text)
+        self.assertIn("<li>Code: yes</li>", text)
+        self.assertIn(al.ITCH_DISCLOSURE_URL, text)
+        # Unanswered code is a confirm item in HTML too, with
+        # the paste-ready withholding explained.
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--format", "html")
+        self.assertEqual(code, 0)
+        text = (self.project / al.HTML_REPORT_NAME).read_text(
+            encoding="utf-8")
+        self.assertIn("<li>Code: confirm (not decided yet)</li>",
+                      text)
+        self.assertIn("--itch-code yes/no", text)
+        self.assertIn("withholds its paste-ready block", text)
+
+    def test_invalid_itch_code_value_rejected(self):
+        import types
+        for bad in ("maybe", "true", 1, 0, [], {}):
+            with self.assertRaises(al.LedgerError):
+                al._resolve_itch_code(
+                    types.SimpleNamespace(itch_code=bad), {})
+            with self.assertRaises(al.LedgerError):
+                al._resolve_itch_code(
+                    types.SimpleNamespace(itch_code=None),
+                    {"itch_code": bad})
+            with self.assertRaises(al.LedgerError):
+                al.render_itch_disclosure(
+                    {"entries": []}, itch_code=bad)
+        # The valid spellings still normalize.
+        for value, expected in (("yes", True), ("no", False),
+                                (True, True), (False, False),
+                                (None, None)):
+            self.assertIs(
+                al._resolve_itch_code(
+                    types.SimpleNamespace(itch_code=value), {}),
+                expected)
+
+    def test_no_notes_omits_notes_from_itch_file(self):
+        code, _out, _err = self.run_cmd(
+            "report", self.project, "--no-notes")
+        self.assertEqual(code, 0)
+        self.assertNotIn("TODO internal note", self.itch_text())
+
+
+class TestEvidenceAttribution(LedgerTestCase):
+    def run_quiet(self, args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def seed(self, **kw):
+        self.init()
+        self.write_asset("assets/hero.png")
+        args = ["add", "assets/hero.png", "--project",
+                str(self.project), "--origin", "ai-generated",
+                "--tool", "GenTool", "--model", "v1",
+                "--license", "CC-BY-4.0",
+                "--source-url", "https://example.com/hero"]
+        for key, value in kw.items():
+            args += [key, value]
+        return self.run_quiet(args)
+
+    def test_add_records_evidence_and_obligation(self):
+        code, _o, _e = self.seed(**{
+            "--license-checked-on": "2026-12-20",
+            "--attribution-required": "yes",
+            "--credit": "Hero by Example"})
+        self.assertEqual(code, 0)
+        entry = self.ledger()["entries"][0]
+        self.assertEqual(entry["license_checked_on"], "2026-12-20")
+        self.assertIs(entry["attribution_required"], True)
+
+    def test_defaults_unknown_and_empty(self):
+        code, _o, _e = self.seed()
+        self.assertEqual(code, 0)
+        entry = self.ledger()["entries"][0]
+        self.assertEqual(entry["license_checked_on"], "")
+        self.assertIsNone(entry["attribution_required"])
+
+    def test_invalid_date_and_obligation_rejected(self):
+        code, _o, err = self.seed(**{"--license-checked-on":
+                                     "2026-02-30"})
+        self.assertEqual(code, 2)
+        self.assertIn("license_checked_on", err)
+        self.assertEqual(self.ledger()["entries"], [])
+        with self.assertRaises(al.LedgerError):
+            al.validate_attribution_required("yes")
+
+    def test_old_ledger_without_fields_loads(self):
+        path = self.init()
+        data = self.ledger()
+        data["entries"] = [{
+            "path": "assets/old.png", "kind": "texture",
+            "origin": "self-made", "license": "Own work"}]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        loaded = al.load_ledger(path)
+        ev = al._evidence_summary(loaded["entries"])
+        self.assertEqual(ev["attribution_unknown"], 1)
+
+    def test_bad_field_in_ledger_rejected(self):
+        path = self.init()
+        data = self.ledger()
+        data["entries"] = [{
+            "path": "assets/old.png", "kind": "texture",
+            "origin": "self-made", "license": "Own work",
+            "attribution_required": "yes"}]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(al.LedgerError):
+            al.load_ledger(path)
+
+    def test_scan_fails_when_obligation_has_no_credit(self):
+        code, _o, _e = self.seed(**{"--attribution-required": "yes"})
+        self.assertEqual(code, 0)
+        code, out, _e = self.run_quiet(
+            ["scan", str(self.project)])
+        self.assertEqual(code, 1)
+        self.assertIn("requiring attribution", out)
+        code, _o, _e = self.run_quiet(
+            ["update", "assets/hero.png", "--project",
+             str(self.project), "--credit", "Hero by Example"])
+        self.assertEqual(code, 0)
+        code, _o, _e = self.run_quiet(
+            ["scan", str(self.project)])
+        self.assertEqual(code, 0)
+
+    def test_update_clears_fields(self):
+        self.seed(**{"--license-checked-on": "2026-12-20",
+                     "--attribution-required": "no"})
+        code, _o, _e = self.run_quiet(
+            ["update", "assets/hero.png", "--project",
+             str(self.project), "--license-checked-on", "",
+             "--attribution-required", "unknown"])
+        self.assertEqual(code, 0)
+        entry = self.ledger()["entries"][0]
+        self.assertEqual(entry["license_checked_on"], "")
+        self.assertIsNone(entry["attribution_required"])
+
+    def test_reports_carry_evidence(self):
+        self.seed(**{"--license-checked-on": "2026-12-20",
+                     "--attribution-required": "yes",
+                     "--credit": "Hero by Example"})
+        code, _o, _e = self.run_quiet(
+            ["report", str(self.project),
+             "--format", "json"])
+        self.assertEqual(code, 0)
+        report = json.loads(
+            (self.project / al.JSON_REPORT_NAME).read_text(
+                encoding="utf-8"))
+        for key in ("ai_disclosure", "itch_disclosure"):
+            ev = report[key]["evidence"]
+            self.assertEqual(ev["ai_with_source_url"], 1)
+            self.assertEqual(ev["ai_with_license_checked_on"], 1)
+            self.assertEqual(ev["attribution_required_paths"],
+                             ["assets/hero.png"])
+        self.assertIs(
+            report["entries"][0]["attribution_required"], True)
+        code, _o, _e = self.run_quiet(
+            ["report", str(self.project)])
+        self.assertEqual(code, 0)
+        for name in ("STEAM_AI_DISCLOSURE.md",
+                     "ITCH_AI_DISCLOSURE.md", "CREDITS.md"):
+            text = (self.project / name).read_text(encoding="utf-8")
+            self.assertIn("Evidence and attribution", text, name)
+
+    def test_csv_old_header_and_roundtrip(self):
+        self.init()
+        csv_path = self.project / "old.csv"
+        csv_path.write_text(
+            "path,kind,origin,tool,model,license,credit,"
+            "source_url,human_edited,notes\n"
+            "assets/a.png,texture,self-made,,,Own work,,,false,\n",
+            encoding="utf-8")
+        code, _o, _e = self.run_quiet(
+            ["add", "--from-csv", str(csv_path),
+             "--project", str(self.project)])
+        self.assertEqual(code, 0)
+        entry = self.ledger()["entries"][0]
+        self.assertIsNone(entry["attribution_required"])
+        text = al.render_csv(self.ledger())
+        self.assertIn("license_checked_on", text.splitlines()[0])
+        parsed = al.parse_csv_entries(text, {})
+        self.assertEqual(parsed[0]["attribution_required"], None)

@@ -1,0 +1,8 @@
+include CHANGELOG.md
+include README.ko.md README.ja.md README.zh.md README.es.md
+graft addons
+graft docs
+graft example-project
+graft tests
+prune drafts
+global-exclude STATE.md

@@ -1,11 +1,13 @@
 # godot-asset-ledger
 
-[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh.md) · [Español](README.es.md)
+[English](https://github.com/sik8h/godot-asset-ledger/blob/main/README.md) · [한국어](https://github.com/sik8h/godot-asset-ledger/blob/main/README.ko.md) · [日本語](https://github.com/sik8h/godot-asset-ledger/blob/main/README.ja.md) · [简体中文](https://github.com/sik8h/godot-asset-ledger/blob/main/README.zh.md) · [Español](https://github.com/sik8h/godot-asset-ledger/blob/main/README.es.md)
 
 Track where every asset in your Godot game came from — and turn that record
-into a Steam AI-disclosure draft, a credits list, and an audit report.
+into Steam and itch.io AI-disclosure drafts, a credits list, and an
+audit report.
 
-Steam asks every releasing game what AI-generated content it ships. Answering
+Steam and itch.io ask every releasing game what AI-generated content it
+ships — with different categories. Answering
 that from memory at submission time is how disclosures end up wrong. This
 tool keeps a plain JSON ledger (`asset-ledger.json`) inside your project:
 for each asset (or glob of assets) you record what it is, whether AI made
@@ -42,7 +44,8 @@ python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
 #    Exit code 1 on problems, so it drops straight into CI.
 python /path/to/asset_ledger.py scan .
 
-# 4. Generate STEAM_AI_DISCLOSURE.md, CREDITS.md, AUDIT.md.
+# 4. Generate STEAM_AI_DISCLOSURE.md, ITCH_AI_DISCLOSURE.md,
+#    CREDITS.md, AUDIT.md.
 #    The files are written even when the audit fails, but the exit code
 #    is 1 in that case (0 when the audit passes).
 python /path/to/asset_ledger.py report .
@@ -64,19 +67,21 @@ python ../asset_ledger.py report .
 | `init [project]` | Create an empty `asset-ledger.json` (`--force` to overwrite). `--scan` pre-fills it from the project's asset files, grouped by folder as glob entries (origin `third-party`, license blank, TODO notes to review); `--exclude PATTERN` as in `scan`. |
 | `add <file\|folder\|glob>...` | Record assets. A folder adds every asset file under it; `--as-glob` records the folder as one `folder/**` entry. Duplicates are skipped. `--from-csv FILE` imports rows from a CSV written by `export-csv` (blank cells fall back to the other `add` options). `--from-attribution FILE` imports rows from an existing Markdown credits table (ATTRIBUTION.md style). |
 | `export-csv [project]` | Export the ledger to CSV for spreadsheet editing (`--out FILE`, default `asset-ledger.csv`; `-` for stdout). Re-import with `add --from-csv`. The file starts with a UTF-8 BOM so Excel opens non-ASCII text correctly; `add --from-csv` accepts it with or without the BOM. |
-| `scan [project]` | Audit the project against the ledger. Exit 1 if problems are found. `--json` for machine-readable output, `--exclude PATTERN` (repeatable) for extra exclusions. `--format github` prints GitHub Actions `::error` annotations (one per problem) for CI. License strings close to a known SPDX identifier but not exact (e.g. `MIT License`, `CC BY`) produce a warning with a suggested spelling; `--strict-license` counts those warnings as problems (exit 1). `--write-baseline FILE` records the current problems as known in JSON and exits 0; later, `--baseline FILE` reports known problems without failing, fails only on new problems (exit 1), and reports disappeared problems as resolved. Glob entries matching files but no asset files produce a warning (never a failure; `empty_entries` in `--json`, `::warning` in GitHub format, tracked in baselines). The header prints only the project folder name; `--show-path` prints the full path and `--no-show-path` overrides the config. |
-| `report [project]` | Write `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` (`--out DIR` to choose where). Files are written even when the audit fails; exit 1 if problems are found, 0 if the audit passes. `--format html` writes one self-contained `ASSET_LEDGER_REPORT.html` (audit, entry list, and AI disclosure summary; no external resources) instead of the three Markdown files. `--format json` writes one `ASSET_LEDGER_REPORT.json` (schema-versioned audit, statistics, AI disclosure summary, and entries) for scripts and CI instead of the three Markdown files. `--no-notes` omits ledger notes from every format; without it, notes with TODO markers print a stderr warning. Glob entries show how many real files they cover, and `kind: mixed` entries show an estimated kind breakdown by file extension. |
+| `scan [project]` | Audit the project against the ledger. Exit 1 if problems are found. `--json` for machine-readable output, `--exclude PATTERN` (repeatable) for extra exclusions. `--format github` prints GitHub Actions `::error` annotations (one per problem) for CI. License strings close to one of the 109 recognized SPDX identifiers (plus 19 `WITH` exception identifiers) but not exact (e.g. `MIT License`, `CC BY`, `GPL-3.0`) produce a warning with a suggested spelling; `--strict-license` counts those warnings as problems (exit 1). `--write-baseline FILE` records the current problems as known in JSON and exits 0; later, `--baseline FILE` reports known problems without failing, fails only on new problems (exit 1), and reports disappeared problems as resolved. Glob entries matching files but no asset files produce a warning (never a failure; `empty_entries` in `--json`, `::warning` in GitHub format, tracked in baselines). The header prints only the project folder name; `--show-path` prints the full path and `--no-show-path` overrides the config. |
+| `report [project]` | Write `STEAM_AI_DISCLOSURE.md`, `ITCH_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` (`--out DIR` to choose where). Files are written even when the audit fails; exit 1 if problems are found, 0 if the audit passes. `--format html` writes one self-contained `ASSET_LEDGER_REPORT.html` (audit, entry list, and AI disclosure summary; no external resources) instead of the four Markdown files. `--format json` writes one `ASSET_LEDGER_REPORT.json` (schema-versioned audit, statistics, AI disclosure summary, and entries) for scripts and CI instead of the four Markdown files. `--no-notes` omits ledger notes from every format; without it, notes with TODO markers print a stderr warning. Glob entries show how many real files they cover, and `kind: mixed` entries show an estimated kind breakdown by file extension. With both confirmed answers `--live-generated yes|no` and `--store-ai yes|no` (plus `--guardrails TEXT` when live-generated is `yes` and `--store-ai-details TEXT` when store AI is `yes`), it also writes the confirmed `ai-disclosure.md` with no checklist placeholders; without both answers, only the worksheet draft is written. In `--format json`, `ai_disclosure` also carries the confirmed-answer fields `live_generated`, `store_ai`, `guardrails`, and `store_ai_details` (`null` when unconfirmed). `ITCH_AI_DISCLOSURE.md` maps recorded AI entries onto itch.io's Graphics / Sound / Text & Dialog areas (font/other and mixed entries without a known kind breakdown are listed as needing a manual category, never guessed); Code is not recorded in the ledger, so answer it with `--itch-code yes|no` (or the `itch_code` config key), otherwise it stays a confirm item and no blanket no-AI claim is made. The JSON report carries the same answers in `itch_disclosure` (`uses_ai`, `categories`, `unmapped_paths`; `code`/`uses_ai` are `null` while unconfirmed). The paste-ready block is withheld until Code is answered and every manual-category item is assigned, so it never asserts a complete area list early; while `unmapped_paths` is non-empty, undecided asset categories are `null`, not `false`. `--format html` carries the same itch.io summary, including the `--itch-code` answer. |
 | `merge OTHER_LEDGER` | Merge another ledger into this project's: new paths are added, identical entries skipped, and same-path conflicts are reported with the existing entry kept (exit 1 if any conflict). `--dry-run` reports without writing; `--json` for machine-readable output. |
 | `diff OTHER_LEDGER` | Compare another ledger against this project's without writing: entries only in the other ledger, only in this one, and field-by-field changes. Exit 0 when identical, 1 when different; `--json` for machine-readable output. |
 | `remove <path>...` | Remove recorded entries by path or glob (exact match, else case-insensitive). Paths not in the ledger are warned about (exit 1), but recorded ones are still removed. `--dry-run` reports without writing. |
 | `update <path>` | Change fields of a recorded entry: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. Only the options given change; an empty string (`''`) clears a text field. `--dry-run` reports without writing. |
-| `list [project]` | List recorded entries as a table, with a shown/total count. Filters combine: `--origin`, `--kind`, `--tool TEXT` and `--license TEXT` (case-insensitive substring), `--missing-license`, `--ai` (AI origins only). `--json` prints `{count, total, entries}`. |
+| `list [project]` | List recorded entries as a table, with a shown/total count. Filters combine: `--origin`, `--kind`, `--tool TEXT` and `--license TEXT` (case-insensitive substring), `--missing-license`, `--ai` (AI origins only), and the evidence filters `--missing-credit` (empty credit), `--attribution-required yes|no|unknown` (`unknown` = undecided), and `--missing-license-checked-on` (no license check date recorded). `--json` prints `{count, total, entries}`. |
 | `stats [project]` | Show ledger statistics: entry count, distribution by origin/kind/tool/license, AI share, human-edited share, and file coverage. Informational only (exit 0 even when coverage is incomplete); `--json` for machine-readable output, `--exclude PATTERN` as in `scan`. Shares are shown on both an entry basis and a file basis (`by_file`, `ai_files`, `ai_file_share` in `--json`), and the by-kind distribution also has a file-basis version (`by_kind_files`) that splits `mixed` entries by estimated kind. |
 | `completion bash\|zsh\|powershell` | Print a shell completion script for the chosen shell (commands, options, and choice values). Install instructions are in the script's header comment. |
 
 `--help` works on every command; `--version` prints the version.
 
-Optional defaults can live in `asset-ledger.config.json` in the project root: `exclude` (a list of directory names/globs), `strict_license` (`true`/`false`, the `scan` default), and `report_format` (`md`, `html`, or `json`, the `report` default). Command-line options take precedence, except `--exclude`, which adds to the config list. Unknown keys or wrong types are an error (exit 2) rather than being silently ignored. `show_path` (`true`/`false`) sets whether `scan`/`stats` headers print the full project path instead of just the folder name.
+Optional defaults can live in `asset-ledger.config.json` in the project root: `exclude` (a list of directory names/globs), `strict_license` (`true`/`false`, the `scan` default), and `report_format` (`md`, `html`, or `json`, the `report` default). Command-line options take precedence, except `--exclude`, which adds to the config list. Unknown keys or wrong types are an error (exit 2) rather than being silently ignored. `show_path` (`true`/`false`) sets whether `scan`/`stats` headers print the full project path instead of just the folder name. `live_generated`/`store_ai` (`true`/`false`) and `guardrails`/`store_ai_details` (strings) provide the confirmed Steam disclosure answers, and `itch_code` (`true`/`false`) the confirmed itch.io code answer; command-line options override them.
+
+All file writes are atomic and a malformed ledger is rejected before anything is written, so a failed command never truncates your existing ledger.
 
 Asset files are detected by extension: `png jpg jpeg webp svg tga bmp hdr
 exr` (texture), `glb gltf obj fbx stl dae` (model), `wav ogg mp3 flac opus`
@@ -162,7 +167,7 @@ assets/textures/hero.png    texture  ai-generated  ExampleGen    v1     Commerci
 3 entries of 6 entries shown
 ```
 
-`report` writes `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md`; the paste-ready block in the disclosure draft reads:
+`report` writes `STEAM_AI_DISCLOSURE.md`, `ITCH_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md`; the paste-ready block in the disclosure draft reads:
 
 ```text
 This game contains content created with the help of AI tools that ships with the game and is consumed by players, in the following areas:
@@ -208,6 +213,12 @@ The game contains no illegal or infringing content, and its store page and marke
 - `tool` / `model` — required by `scan` for AI origins.
 - `license` — required by `scan` for every entry.
 - `credit`, `source_url`, `human_edited`, `notes` — as applicable.
+- `license_checked_on` / `attribution_required` — optional evidence fields:
+  the date (`YYYY-MM-DD`) you last checked the license (empty = unrecorded),
+  and whether credit must be shown (`true`/`false`, `null` = undecided).
+  If attribution is required but `credit` is empty, `scan` reports a problem.
+  Set them with `add`/`update --license-checked-on` and
+  `--attribution-required yes/no/unknown`, or via the same-named CSV columns.
 
 ## What the disclosure draft covers
 
@@ -217,15 +228,23 @@ a paste-ready draft plus the recorded items behind it. A separate
 live-generated section asks you to confirm whether the game generates
 content with AI while it runs, and to describe the guardrails if it does.
 
-Steam's rules change. Always check the current Steamworks Content Survey
-documentation before submitting, and edit the draft yourself. This tool is
-not legal advice.
+Once both answers are confirmed, `ai-disclosure.md` is the final disclosure to review and submit from; it can also be passed as-is to [steam-release-doctor](https://github.com/sik8h/steam-release-doctor) with `--ai-disclosure` for a pre-release check.
+
+`ITCH_AI_DISCLOSURE.md` answers itch.io's disclosure field from the same
+ledger: yes/no plus the Graphics / Sound / Text & Dialog / Code areas and a
+paste-ready project-page description. The two stores' categories differ
+(Steam focuses on content players consume; itch.io also asks about Code), so
+answer each store from its own draft.
+
+Both stores' rules change. Always check the current Steamworks Content
+Survey and itch.io disclosure documentation before submitting, and edit the
+drafts yourself. This tool is not legal advice.
 
 ## Godot editor plugin (prototype)
 
 An optional editor wrapper lives in
-[`addons/godot_asset_ledger/`](addons/godot_asset_ledger/). It adds an
-**Asset Ledger** bottom panel with **Add**, **Scan**, **Report**, **HTML Report**, and **Stats** controls and shows
+[`addons/godot_asset_ledger/`](https://github.com/sik8h/godot-asset-ledger/tree/main/addons/godot_asset_ledger). It adds an
+**Asset Ledger** bottom panel with **Add**, **Scan**, **Report**, **HTML Report**, **Stats**, and **List** controls and shows
 the CLI output and exit code in the panel. The command-line tool above
 remains the canonical interface; the plugin only calls it.
 
@@ -247,13 +266,15 @@ To try it in a Godot 4 project:
    **License**, and click **Add** (or press Enter in the Path or License
    field). The result appears in the panel output.
 6. Click **Scan** to audit the project, or **Report** to generate
-   `STEAM_AI_DISCLOSURE.md`, `CREDITS.md`, and `AUDIT.md` in the project
+   `STEAM_AI_DISCLOSURE.md`, `ITCH_AI_DISCLOSURE.md`, `CREDITS.md`, and
+   `AUDIT.md` in the project
    root. **HTML Report** generates a single self-contained
    `ASSET_LEDGER_REPORT.html` in the project root instead, shows its path
    in the panel, and enables **Open HTML** to open it in your browser.
    **Stats** shows the ledger statistics (entry counts,
    origin/kind/tool/license breakdown, AI share, and file coverage) in
-   the panel output.
+   the panel output. **List** shows every ledger entry (path, kind,
+   origin, tool, license) in the panel output.
 
 Python 3.9+ must be installed. This is a prototype: commands run through
 `OS.execute`, so the editor waits until the CLI finishes. Create and edit
@@ -316,5 +337,5 @@ python -m unittest discover -s tests -v
 
 ## License
 
-MIT. See [LICENSE](LICENSE). 한국어 설명은 [README.ko.md](README.ko.md)를
+MIT. See [LICENSE](https://github.com/sik8h/godot-asset-ledger/blob/main/LICENSE). 한국어 설명은 [README.ko.md](https://github.com/sik8h/godot-asset-ledger/blob/main/README.ko.md)를
 보세요.

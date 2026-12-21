@@ -1,12 +1,12 @@
 # godot-asset-ledger
 
-[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh.md) · [Español](README.es.md)
+[English](https://github.com/sik8h/godot-asset-ledger/blob/main/README.md) · [한국어](https://github.com/sik8h/godot-asset-ledger/blob/main/README.ko.md) · [日本語](https://github.com/sik8h/godot-asset-ledger/blob/main/README.ja.md) · [简体中文](https://github.com/sik8h/godot-asset-ledger/blob/main/README.zh.md) · [Español](https://github.com/sik8h/godot-asset-ledger/blob/main/README.es.md)
 
 Godot ゲームのすべてのアセットがどこから来たかを記録し、その記録から
-Steam の AI 開示文の下書き、クレジット一覧、監査レポートを生成します。
+Steam・itch.io の AI 開示文の下書き、クレジット一覧、監査レポートを生成します。
 
-Steam は、リリースするすべてのゲームに対して、AI 生成コンテンツが
-何を含むかを申告するよう求めます。提出直前に記憶を頼りに答えると、
+Steam と itch.io は、リリースするすべてのゲームに対して、AI 生成コンテンツが
+何を含むかを異なる分類で申告するよう求めます。提出直前に記憶を頼りに答えると、
 開示内容が間違いやすくなります。このツールは、プロジェクト内に
 プレーンな JSON 台帳（`asset-ledger.json`）を保持します。各アセット
 （または glob でまとめたアセット群）について、種類、AI で作ったかどうか、
@@ -43,7 +43,7 @@ python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
 #    問題があれば終了コード 1 なので、そのまま CI に組み込めます。
 python /path/to/asset_ledger.py scan .
 
-# 4. STEAM_AI_DISCLOSURE.md、CREDITS.md、AUDIT.md を生成。
+# 4. STEAM_AI_DISCLOSURE.md、ITCH_AI_DISCLOSURE.md、CREDITS.md、AUDIT.md を生成。
 #    監査で問題が見つかってもファイルは書き出されますが、
 #    その場合の終了コードは 1 です（合格時は 0）。
 python /path/to/asset_ledger.py report .
@@ -66,19 +66,21 @@ python ../asset_ledger.py report .
 | `init [project]` | 空の `asset-ledger.json` を作成（`--force` で上書き）。`--scan` はプロジェクトのアセットファイルをフォルダ単位の glob 項目にまとめて事前に埋めます（由来 `third-party`、ライセンス空欄、確認用 TODO メモ）。`--exclude パターン` は `scan` と同じです。 |
 | `add <ファイル\|フォルダ\|glob>...` | アセットを記録。フォルダを指定すると中のアセットファイルをすべて追加し、`--as-glob` を付けると `フォルダ/**` の1件として記録します。重複はスキップされます。`--from-csv ファイル` は `export-csv` で書き出した CSV の行を取り込みます（空欄は他の `add` オプションで補完）。`--from-attribution ファイル` は、既存の `ATTRIBUTION.md` などの Markdown 表（`File|Source|Author|License` とその一般的な変形）から記録を取り込みます。重複はスキップされ、解釈できない行は行番号で報告されて終了コード 1 になります。 |
 | `export-csv [project]` | 台帳を表計算ソフト編集用の CSV に書き出し（`--out ファイル`、既定 `asset-ledger.csv`、`-` で標準出力）。`add --from-csv` で再取り込みできます。 |
-| `scan [project]` | プロジェクトと台帳を照合して監査。問題があれば終了コード 1。`--json` で機械可読な出力、`--exclude パターン`（繰り返し可）で追加の除外。`--format github` は CI 向けに GitHub Actions の `::error` 注釈を問題ごとに 1 行出力します。標準の SPDX 表記に近いが正確でないライセンス表記（例: `MIT License`、`CC BY`）は正しい表記を提案する警告を出し、`--strict-license` を付けるとその警告を問題として数え終了コード 1 になります。`--write-baseline ファイル` は現在の問題を既知の問題として JSON に記録し、終了コード 0 で終わります。その後 `--baseline ファイル` を使うと、既知の問題は報告のみで失敗せず、新しい問題だけが終了コード 1 になり、消えた問題は解決済みとして報告されます。 ファイルはあるがアセットファイルがない glob 項目は警告のみです（失敗にはなりません。`--json` の `empty_entries`、GitHub 形式の `::warning`、ベースラインにも記録）。ヘッダーはプロジェクトのフォルダ名のみを表示し、`--show-path` でフルパス、`--no-show-path` で設定より優先してフォルダ名のみを表示します。 |
-| `report [project]` | `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し（`--out フォルダ` で出力先を指定）。監査で問題が見つかってもファイルは書き出され、問題があれば終了コード 1、合格すれば 0。`--format html` を指定すると、Markdown 3 ファイルの代わりに、監査結果・項目一覧・AI 開示の要約を含む単一ファイル `ASSET_LEDGER_REPORT.html`（外部リソースなし）を書き出します。`--format json` を指定すると、Markdown 3 ファイルの代わりに、スクリプトと CI 向けの単一ファイル `ASSET_LEDGER_REPORT.json`（スキーマバージョン付きの監査結果・統計・AI 開示の要約・項目一覧）を書き出します。 `--no-notes` は全形式で台帳メモを省略し、付けない場合は TODO マーカーのあるメモに stderr 警告を出します。glob 項目は実際のファイル数を併記し、`kind: mixed` 項目は拡張子による種類分布の推定を併記します。 |
+| `scan [project]` | プロジェクトと台帳を照合して監査。問題があれば終了コード 1。`--json` で機械可読な出力、`--exclude パターン`（繰り返し可）で追加の除外。`--format github` は CI 向けに GitHub Actions の `::error` 注釈を問題ごとに 1 行出力します。認識する SPDX 表記 109 種（加えて `WITH` 例外表記 19 種）に近いが正確でないライセンス表記（例: `MIT License`、`CC BY`、`GPL-3.0`）は正しい表記を提案する警告を出し、`--strict-license` を付けるとその警告を問題として数え終了コード 1 になります。`--write-baseline ファイル` は現在の問題を既知の問題として JSON に記録し、終了コード 0 で終わります。その後 `--baseline ファイル` を使うと、既知の問題は報告のみで失敗せず、新しい問題だけが終了コード 1 になり、消えた問題は解決済みとして報告されます。 ファイルはあるがアセットファイルがない glob 項目は警告のみです（失敗にはなりません。`--json` の `empty_entries`、GitHub 形式の `::warning`、ベースラインにも記録）。ヘッダーはプロジェクトのフォルダ名のみを表示し、`--show-path` でフルパス、`--no-show-path` で設定より優先してフォルダ名のみを表示します。 |
+| `report [project]` | `STEAM_AI_DISCLOSURE.md`、`ITCH_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し（`--out フォルダ` で出力先を指定）。監査で問題が見つかってもファイルは書き出され、問題があれば終了コード 1、合格すれば 0。`--format html` を指定すると、Markdown 4 ファイルの代わりに、監査結果・項目一覧・AI 開示の要約を含む単一ファイル `ASSET_LEDGER_REPORT.html`（外部リソースなし）を書き出します。`--format json` を指定すると、Markdown 4 ファイルの代わりに、スクリプトと CI 向けの単一ファイル `ASSET_LEDGER_REPORT.json`（スキーマバージョン付きの監査結果・統計・AI 開示の要約・項目一覧）を書き出します。 `--no-notes` は全形式で台帳メモを省略し、付けない場合は TODO マーカーのあるメモに stderr 警告を出します。glob 項目は実際のファイル数を併記し、`kind: mixed` 項目は拡張子による種類分布の推定を併記します。確定回答 `--live-generated yes|no` と `--store-ai yes|no` の両方を指定すると（ライブ生成が `yes` の場合は `--guardrails TEXT`、ストア AI が `yes` の場合は `--store-ai-details TEXT` も必要）、確認欄のプレースホルダーがない確定版 `ai-disclosure.md` も書き出します。両方の回答が確定していない場合は、作業用下書きだけを書き出します。`--format json` では、`ai_disclosure` に確定回答フィールド `live_generated`、`store_ai`、`guardrails`、`store_ai_details` も含まれ、未確定の場合は `null` です。`ITCH_AI_DISCLOSURE.md` は記録された AI 項目を itch.io の Graphics / Sound / Text & Dialog 領域に対応付けます（font/other と種類分布が不明な mixed は 手動分類が必要として別に示し、推測しません）。Code は台帳に記録されないため `--itch-code yes|no`（または設定キー `itch_code`）で答えてください。答えない場合は確認欄のまま残ります。JSON レポートにも同じ回答が `itch_disclosure` として含まれます。貼り付け用ブロックは Code への回答と手動カテゴリ項目の割り当てが終わるまで出さず、完全な領域リストを先に断定しません。`unmapped_paths` が空でない間、未決定のアセットカテゴリは `false` ではなく `null` です。`--format html` にも `--itch-code` の回答を含む同じ itch.io 要約が入ります。 |
 | `merge 他の台帳` | 別の台帳をこのプロジェクトの台帳にマージします。新しいパスは追加され、同一の項目はスキップされ、同じパスの競合は報告されて既存の項目が保持されます（競合があれば終了コード 1）。`--dry-run` は書き込まずに報告のみ、`--json` は機械可読な出力です。 |
 | `diff 他の台帳` | 書き込まずに別の台帳とこのプロジェクトの台帳を比較します。相手にのみある項目、こちらにのみある項目、フィールドごとの変更を表示します。同一なら終了コード 0、異なれば 1、`--json` は機械可読な出力です。 |
 | `remove <パス>...` | パスまたは glob で記録項目を削除します（完全一致を優先し、なければ大文字小文字を区別しません）。台帳にないパスは警告され終了コード 1 になりますが、記録済みの項目は削除されます。`--dry-run` は書き込まずに報告のみです。 |
 | `update <パス>` | 記録項目のフィールドを変更します: `--new-path`、`--kind`、`--origin`、`--tool`、`--model`、`--license`、`--credit`、`--source-url`、`--human-edited`/`--no-human-edited`、`--notes`。指定したオプションだけが変わり、空文字列（`''`）でテキストフィールドを空にできます。`--dry-run` は書き込まずに報告のみです。 |
-| `list [project]` | 記録済み項目を表で表示し、表示件数/総件数を示します。フィルタは組み合わせ可能です: `--origin`、`--kind`、`--tool テキスト` と `--license テキスト`（大文字小文字を区別しない部分文字列）、`--missing-license`、`--ai`（AI 由来のみ）。`--json` は `{count, total, entries}` を出力します。 |
+| `list [project]` | 記録済み項目を表で表示し、表示件数/総件数を示します。フィルタは組み合わせ可能です: `--origin`、`--kind`、`--tool テキスト` と `--license テキスト`（大文字小文字を区別しない部分文字列）、`--missing-license`、`--ai`（AI 由来のみ）、および証拠フィルタ `--missing-credit`（クレジットが空）、`--attribution-required yes|no|unknown`（`unknown`=未決定）、`--missing-license-checked-on`（ライセンス確認日が未記録）。`--json` は `{count, total, entries}` を出力します。 |
 | `stats [project]` | 台帳の統計を表示: 項目数、由来・種類・ツール・ライセンス別の分布、AI 比率、人間編集の比率、ファイルカバレッジ。情報用なのでカバレッジ不足でも終了コード 0、`--json` は機械可読な出力、`--exclude パターン` は `scan` と同じです。 割合は項目基準とファイル基準の両方を表示し（`--json` の `by_file`、`ai_files`、`ai_file_share`）、種類別分布にもファイル基準（`by_kind_files`）があり `mixed` 項目を推定種類に分割します。 |
 | `completion bash\|zsh\|powershell` | 選択したシェル用の補完スクリプトを出力（コマンド・オプション・選択値）。インストール方法はスクリプト冒頭のコメントにあります。 |
 
 すべてのコマンドで `--help` が使え、`--version` でバージョンを表示します。
 
-任意のデフォルトはプロジェクトルートの `asset-ledger.config.json` に置けます: `exclude`（ディレクトリ名・glob のリスト）、`strict_license`（`true`/`false`、`scan` のデフォルト）、`report_format`（`md`・`html`・`json`、`report` のデフォルト）。コマンドラインオプションが優先されますが、`--exclude` は設定リストに追加されます。不明なキーや型の誤りは黙って無視せずエラー（終了コード 2）になります。 `show_path`（`true`/`false`）は `scan`/`stats` のヘッダーにフォルダ名の代わりにプロジェクトのフルパスを表示するかを決めます。
+任意のデフォルトはプロジェクトルートの `asset-ledger.config.json` に置けます: `exclude`（ディレクトリ名・glob のリスト）、`strict_license`（`true`/`false`、`scan` のデフォルト）、`report_format`（`md`・`html`・`json`、`report` のデフォルト）。コマンドラインオプションが優先されますが、`--exclude` は設定リストに追加されます。不明なキーや型の誤りは黙って無視せずエラー（終了コード 2）になります。 `show_path`（`true`/`false`）は `scan`/`stats` のヘッダーにフォルダ名の代わりにプロジェクトのフルパスを表示するかを決めます。`live_generated`/`store_ai`（`true`/`false`）と `guardrails`/`store_ai_details`（文字列）は確定した Steam 開示回答を、`itch_code`（`true`/`false`）は確定した itch.io Code 回答を提供し、コマンドラインオプションが優先されます。
+
+すべてのファイル書き込みはアトミックに行われ、不正な台帳は書き込み前に拒否されるため、コマンドが失敗しても既存の台帳が切り捨てられることはありません。
 
 アセットファイルは拡張子で検出します: `png jpg jpeg webp svg tga bmp hdr
 exr`（テクスチャ）、`glb gltf obj fbx stl dae`（モデル）、
@@ -165,7 +167,7 @@ assets/textures/hero.png    texture  ai-generated  ExampleGen    v1     Commerci
 3 entries of 6 entries shown
 ```
 
-`report` は `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し、開示文の下書きの貼り付け用ブロックは次のとおりです:
+`report` は `STEAM_AI_DISCLOSURE.md`、`ITCH_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を書き出し、開示文の下書きの貼り付け用ブロックは次のとおりです:
 
 ```text
 This game contains content created with the help of AI tools that ships with the game and is consumed by players, in the following areas:
@@ -212,6 +214,12 @@ The game contains no illegal or infringing content, and its store page and marke
 - `tool` / `model` — AI 由来の場合、`scan` が空の値を問題として報告します。
 - `license` — すべての記録について、`scan` が空の値を問題として報告します。
 - `credit`、`source_url`、`human_edited`、`notes` — 該当する場合に記録。
+- `license_checked_on` / `attribution_required` — 任意の証拠フィールド:
+  ライセンスを最後に確認した日付（`YYYY-MM-DD`、空=未記録）と、
+  クレジット表示が必要かどうか（`true`/`false`、`null`=未決定）。
+  表示が必要なのに `credit` が空の場合、`scan` が問題として報告します。
+  `add`/`update` の `--license-checked-on`、
+  `--attribution-required yes/no/unknown`、または同名の CSV 列で記録します。
 
 ## 開示文の下書きが扱う範囲
 
@@ -222,6 +230,8 @@ The game contains no illegal or infringing content, and its store page and marke
 コンテンツを生成するかどうか、生成する場合は違法なコンテンツを防ぐ
 仕組みを記述するよう求めます。
 
+両方の回答が確定すると、`ai-disclosure.md` が確認して提出するための確定版になり、[steam-release-doctor](https://github.com/sik8h/steam-release-doctor) に `--ai-disclosure` でそのまま渡してリリース前チェックもできます。
+
 Steam のルールは変わります。提出前に Steamworks コンテンツ調査の
 現行ドキュメントを必ず確認し、下書きは自分で編集してください。
 このツールは法律上の助言ではありません。
@@ -229,8 +239,8 @@ Steam のルールは変わります。提出前に Steamworks コンテンツ�
 ## Godot エディタプラグイン（試作品）
 
 任意のエディタラッパーが
-[`addons/godot_asset_ledger/`](addons/godot_asset_ledger/) にあります。
-**Asset Ledger** という下部パネルが追加され、**Add**、**Scan**、**Report**、**HTML Report**、**Stats** の操作で CLI を実行し、その出力と終了コードをパネルに表示します。
+[`addons/godot_asset_ledger/`](https://github.com/sik8h/godot-asset-ledger/tree/main/addons/godot_asset_ledger) にあります。
+**Asset Ledger** という下部パネルが追加され、**Add**、**Scan**、**Report**、**HTML Report**、**Stats**、**List** の操作で CLI を実行し、その出力と終了コードをパネルに表示します。
 上記のコマンドラインツールが正式なインターフェースであり、
 プラグインはそれを呼び出すだけです。
 
@@ -254,13 +264,14 @@ Godot 4 プロジェクトで試すには:
    **License** を入力して **Add** をクリックします（Path または
    License 欄で Enter を押しても可）。結果はパネルの出力に表示されます。
 6. **Scan** でプロジェクトを監査するか、**Report** で
-   `STEAM_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を
+   `STEAM_AI_DISCLOSURE.md`、`ITCH_AI_DISCLOSURE.md`、`CREDITS.md`、`AUDIT.md` を
    プロジェクトルートに生成します。**HTML Report** は代わりに
    単一の自己完結ファイル `ASSET_LEDGER_REPORT.html` をプロジェクト
    ルートに生成し、そのパスをパネルに表示して、ブラウザで開く
    **Open HTML** を有効化します。**Stats** は台帳の統計（項目数、
    由来・種類・ツール・ライセンス別の分布、AI 比率、ファイル
-   カバレッジ）をパネルの出力に表示します。
+   カバレッジ）をパネルの出力に表示します。**List** は台帳の全項目
+   （パス・種類・由来・ツール・ライセンス）をパネルの出力に表示します。
 
 Python 3.9+ がインストールされている必要があります。これは試作品です。
 コマンドは `OS.execute` で実行されるため、CLI が終わるまでエディタは
@@ -329,4 +340,4 @@ python -m unittest discover -s tests -v
 
 ## ライセンス
 
-MIT。[LICENSE](LICENSE) を参照してください。
+MIT。[LICENSE](https://github.com/sik8h/godot-asset-ledger/blob/main/LICENSE) を参照してください。

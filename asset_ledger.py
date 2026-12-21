@@ -5,8 +5,8 @@ A single-file, standard-library-only CLI. It keeps a plain JSON ledger
 (``asset-ledger.json``) inside your Godot project recording, for each asset
 or asset glob: what it is, whether AI made it, which tool/model, its
 license, and the credit line. From that ledger it audits the project for
-unrecorded or undocumented assets and generates a Steam AI-disclosure
-draft, a credits list, and an audit report.
+unrecorded or undocumented assets and generates Steam and itch.io AI-disclosure
+drafts, a credits list, and an audit report.
 
 It never connects to Steamworks, holds no credentials, and submits
 nothing. It reports what your records say; it does not verify that a
@@ -16,6 +16,7 @@ recorded license is genuine, and it is not legal advice.
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import difflib
 import html
@@ -23,19 +24,25 @@ import io
 import json
 import os
 import re
+import stat
 import sys
+import tempfile
+import warnings
 from collections import defaultdict
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 SCHEMA_VERSION = 1
 LEDGER_NAME = "asset-ledger.json"
 CONFIG_NAME = "asset-ledger.config.json"
 REPORT_FORMATS = ("md", "html", "json")
 CONFIG_KEYS = ("exclude", "strict_license", "report_format",
-               "show_path")
+               "show_path", "live_generated", "store_ai",
+               "guardrails", "store_ai_details", "itch_code")
+FINAL_DISCLOSURE_NAME = "ai-disclosure.md"
+ITCH_DISCLOSURE_NAME = "ITCH_AI_DISCLOSURE.md"
 
 ASSET_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".webp", ".svg", ".tga", ".bmp",  # textures / images
@@ -74,7 +81,8 @@ DEFAULT_EXCLUDE_DIRS = (".godot", ".git")
 
 ENTRY_FIELDS = (
     "path", "kind", "origin", "tool", "model", "license",
-    "credit", "source_url", "human_edited", "notes",
+    "credit", "source_url", "license_checked_on",
+    "attribution_required", "human_edited", "notes",
 )
 
 DISCLAIMER = (
@@ -131,6 +139,8 @@ def validate_entry_path(path_str: str) -> str:
             f"entry path has too many '**' (max {MAX_GLOB_STARSTAR}): "
             f"{path_str!r}"
         )
+    if is_glob(normalized):
+        glob_to_regex(normalized)  # reject invalid classes, e.g. [z-a]
     return normalized
 
 
@@ -185,7 +195,19 @@ def glob_to_regex(pattern: str, ignore_case: bool = False) -> "re.Pattern[str]":
             out.append(re.escape(ch))
             i += 1
     flags = re.IGNORECASE if ignore_case else 0
-    return re.compile("^" + "".join(out) + "$", flags)
+    try:
+        # A literal '[' inside a class (e.g. [[]x[]]) is valid here
+        # but makes re warn about possible nested sets; the glob
+        # meaning is already fixed by the translation above.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            return re.compile("^" + "".join(out) + "$", flags)
+    except re.error as exc:
+        # e.g. a reversed character range: [z-a].png
+        raise LedgerError(
+            f"invalid glob pattern {pattern!r}: {exc}; "
+            f"check character ranges such as [a-z]"
+        ) from None
 
 
 def entry_matches(entry_path: str, rel_path: str) -> bool:
@@ -201,6 +223,70 @@ def entry_matches(entry_path: str, rel_path: str) -> bool:
                 .match(rel_path) is not None)
     return (entry_path == rel_path
             or entry_path.casefold() == rel_path.casefold())
+
+
+def _glob_literal_prefix(pattern: str) -> str:
+    """Literal text before the first glob magic character.
+
+    Every path the pattern can match (case-sensitively or not) starts
+    with this text, so it can narrow regex candidates by prefix range
+    instead of matching every file against every glob.
+    """
+    for i, ch in enumerate(pattern):
+        if ch in "*?[":
+            return pattern[:i]
+    return pattern
+
+
+def _prefix_bounds(sorted_strings, prefix: str):
+    """[lo, hi) index range of strings starting with ``prefix``."""
+    lo = bisect.bisect_left(sorted_strings, prefix)
+    if not prefix:
+        return lo, len(sorted_strings)
+    last = ord(prefix[-1])
+    if last >= 0x10FFFF:
+        return lo, len(sorted_strings)
+    hi = bisect.bisect_left(
+        sorted_strings, prefix[:-1] + chr(last + 1), lo)
+    return lo, hi
+
+
+class _GlobCandidates:
+    """Prefix-range candidate lookup over a sorted path list.
+
+    ``candidates(pattern)`` returns, in the original order, a superset
+    of the paths the pattern matches exactly or case-insensitively:
+    the union of the literal-prefix range in the sorted paths and in
+    their casefolded forms. Callers still run the real regexes on the
+    candidates, so results are identical to scanning every path; only
+    the number of regex matches changes (files x globs worst case
+    becomes candidates x globs).
+
+    Two casefolding corners fall back to the full list, where a
+    casefolded prefix range could miss a case-insensitive match:
+    a prefix containing ``İ``/``ı`` (their casefoldings do not line
+    up with the ASCII ``i`` they match), and an ``i``/``I`` prefix
+    when some path contains ``İ``/``ı``.
+    """
+
+    def __init__(self, paths):
+        self.paths = paths
+        folded = sorted((p.casefold(), i) for i, p in enumerate(paths))
+        self._folded_keys = [key for key, _i in folded]
+        self._folded_index = [i for _key, i in folded]
+        self._has_exotic_i = any("İ" in p or "ı" in p for p in paths)
+
+    def candidates(self, pattern: str):
+        prefix = _glob_literal_prefix(pattern)
+        if (not prefix or "İ" in prefix or "ı" in prefix
+                or (self._has_exotic_i
+                    and ("i" in prefix or "I" in prefix))):
+            return self.paths
+        lo, hi = _prefix_bounds(self.paths, prefix)
+        indices = set(range(lo, hi))
+        flo, fhi = _prefix_bounds(self._folded_keys, prefix.casefold())
+        indices.update(self._folded_index[flo:fhi])
+        return [self.paths[i] for i in sorted(indices)]
 
 
 def detect_kind(path_str: str) -> str:
@@ -228,20 +314,30 @@ def walk_project(project: Path, extra_excludes=()):
                    for regex in plain_res for part in parts)
 
     assets, all_files = [], []
-    for root, dirs, files in os.walk(project):
-        root_path = Path(root)
+    # Relative paths by string prefix, computed once per directory:
+    # Path.relative_to per file was the walk hotspot (~10k calls).
+    # os.walk yields the (normalized) project path itself, then that
+    # path plus a separator plus the relative directory, so slicing
+    # the prefix off is exact -- including for "." and "/" roots,
+    # where the slice leaves "" or a leading separator to strip.
+    project_str = os.path.normpath(os.fspath(project))
+    has_excludes = bool(exclude_res)
+    for root, dirs, files in os.walk(project_str):
+        rel_dir = root[len(project_str):].lstrip(os.sep)
+        if os.sep != "/":
+            rel_dir = rel_dir.replace(os.sep, "/")
+        prefix = rel_dir + "/" if rel_dir else ""
         kept_dirs = []
         for d in dirs:
-            rel = (root_path / d).relative_to(project).as_posix()
             if d in DEFAULT_EXCLUDE_DIRS:
                 continue
-            if excluded(rel):
+            if has_excludes and excluded(prefix + d):
                 continue
             kept_dirs.append(d)
         dirs[:] = kept_dirs
         for name in files:
-            rel = (root_path / name).relative_to(project).as_posix()
-            if excluded(rel):
+            rel = prefix + name
+            if has_excludes and excluded(rel):
                 continue
             all_files.append(rel)
             if os.path.splitext(name)[1].lower() in ASSET_EXTENSIONS:
@@ -255,6 +351,36 @@ def walk_project(project: Path, extra_excludes=()):
 
 def ledger_path(project: Path, override=None) -> Path:
     return Path(override) if override else project / LEDGER_NAME
+
+
+def _reject_lone_surrogates(value, where: str, path: Path,
+                            label: str = "ledger") -> None:
+    """Reject lone surrogate characters anywhere in parsed JSON.
+
+    ``json.loads`` accepts escapes like ``"\\ud800"``, but such text
+    cannot be encoded as UTF-8, so every later file write crashed
+    with a traceback -- and truncated the existing ledger first.
+    A valid surrogate *pair* in JSON parses to one astral character,
+    so any U+D800..U+DFFF code point left here is lone. Applied to
+    the ledger, the config file, and the scan baseline alike.
+    """
+    if isinstance(value, str):
+        for char in value:
+            if 0xD800 <= ord(char) <= 0xDFFF:
+                raise LedgerError(
+                    f"{label} contains a lone surrogate character "
+                    f"(U+{ord(char):04X}) in {where}: {path}; "
+                    f"remove or replace that character and re-save "
+                    f"the {label} as UTF-8"
+                )
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _reject_lone_surrogates(key, f"{where} key", path, label)
+            _reject_lone_surrogates(item, f"{where}.{key}", path, label)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _reject_lone_surrogates(
+                item, f"{where}[{index}]", path, label)
 
 
 def load_ledger(path: Path) -> dict:
@@ -276,6 +402,7 @@ def load_ledger(path: Path) -> dict:
         raise LedgerError(f"cannot read ledger: {path} ({exc})")
     if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
         raise LedgerError(f"ledger has no 'entries' list: {path}")
+    _reject_lone_surrogates(data, "ledger", path)
     version = data.get("schema_version")
     if version != SCHEMA_VERSION:
         raise LedgerError(
@@ -305,22 +432,88 @@ def load_ledger(path: Path) -> dict:
                 f"ledger entry {entry_path!r} has invalid kind "
                 f"{kind!r}; choose one of: {', '.join(KINDS)}"
             )
+        # Optional evidence / display-obligation fields: absent in
+        # older ledgers, validated when present.
+        if "license_checked_on" in entry:
+            try:
+                entry["license_checked_on"] = \
+                    validate_license_checked_on(
+                        entry["license_checked_on"])
+            except LedgerError as exc:
+                raise LedgerError(
+                    f"ledger entry {entry_path!r}: {exc}")
+        if "attribution_required" in entry:
+            try:
+                entry["attribution_required"] = \
+                    validate_attribution_required(
+                        entry["attribution_required"])
+            except LedgerError as exc:
+                raise LedgerError(
+                    f"ledger entry {entry_path!r}: {exc}")
     return data
 
 
+def _encode_text(path: Path, text: str, newline=None) -> bytes:
+    """Encode output text as UTF-8 before any file is touched.
+
+    Encoding first means unencodable text (for example a lone
+    surrogate from a command-line argument) fails with a friendly
+    error instead of truncating the existing file mid-write.
+    ``newline`` mirrors ``Path.write_text``: ``None`` translates
+    ``\\n`` to the OS line separator, ``""`` writes text unchanged.
+    """
+    if newline is None:
+        text = text.replace("\n", os.linesep)
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise LedgerError(
+            f"cannot write {path}: text contains a character that "
+            f"is not valid UTF-8 ({exc}); remove or replace it"
+        )
+
+
 def write_text_no_symlink(path: Path, text: str, **kwargs) -> None:
-    """Write text, refusing to follow a symlink at ``path``.
+    """Write text atomically, refusing to follow a symlink at ``path``.
 
     A project received from someone else could plant a symlink where a
     report, CSV, or ledger is written and redirect the write outside
     the project; refuse instead of following it.
+
+    The text is encoded first, written to a temporary file in the
+    same directory, then moved over ``path`` with ``os.replace``, so
+    a failed or interrupted write never truncates or half-writes the
+    existing file (the ledger above all).
     """
     if path.is_symlink():
         raise LedgerError(
             f"refusing to write through a symlink: {path} "
             f"(remove the link or choose a different output path)"
         )
-    path.write_text(text, encoding="utf-8", **kwargs)
+    data = _encode_text(path, text, newline=kwargs.get("newline"))
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        mode = 0o644
+    handle, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(handle, "wb") as tmp_file:
+            tmp_file.write(data)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        try:
+            os.chmod(tmp_path, mode)
+        except OSError:
+            pass
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def save_ledger(path: Path, data: dict) -> None:
@@ -336,9 +529,43 @@ def save_ledger(path: Path, data: dict) -> None:
         )
 
 
+def validate_license_checked_on(value) -> str:
+    """Evidence date the license/source was checked: '' or YYYY-MM-DD."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise LedgerError(
+            f"license_checked_on must be a YYYY-MM-DD date string, "
+            f"got {value!r}")
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        raise LedgerError(
+            f"license_checked_on must be a real YYYY-MM-DD date, "
+            f"got {value!r}")
+    if parsed.isoformat() != value:
+        raise LedgerError(
+            f"license_checked_on must be written YYYY-MM-DD, "
+            f"got {value!r}")
+    return value
+
+
+def validate_attribution_required(value):
+    """Display obligation: True, False, or None when not decided."""
+    if value is None or isinstance(value, bool):
+        return value
+    raise LedgerError(
+        f"attribution_required must be true, false, or null "
+        f"(not decided), got {value!r}")
+
+
 def new_entry(path_str, kind=None, origin="self-made", tool="", model="",
-              license_="", credit="", source_url="", human_edited=False,
-              notes="") -> dict:
+              license_="", credit="", source_url="",
+              license_checked_on="", attribution_required=None,
+              human_edited=False, notes="") -> dict:
     if origin not in ORIGINS:
         raise LedgerError(
             f"invalid origin {origin!r}; choose one of: {', '.join(ORIGINS)}"
@@ -357,6 +584,10 @@ def new_entry(path_str, kind=None, origin="self-made", tool="", model="",
         "license": license_,
         "credit": credit,
         "source_url": source_url,
+        "license_checked_on": validate_license_checked_on(
+            license_checked_on),
+        "attribution_required": validate_attribution_required(
+            attribution_required),
         "human_edited": bool(human_edited),
         "notes": notes,
     }
@@ -480,6 +711,19 @@ def parse_csv_entries(text: str, defaults: dict) -> list:
             if cells["human_edited"]
             else bool(defaults.get("human_edited"))
         )
+        attribution = cells["attribution_required"].strip().lower()
+        if attribution in ("", "unknown", "null"):
+            attribution_required = defaults.get("attribution_required")
+        elif attribution in _TRUE_WORDS:
+            attribution_required = True
+        elif attribution in _FALSE_WORDS:
+            attribution_required = False
+        else:
+            raise LedgerError(
+                f"CSV row {row_number}: invalid "
+                f"attribution_required "
+                f"{cells['attribution_required']!r}; use true, "
+                f"false, or leave blank (not decided)")
         try:
             entries.append(new_entry(
                 path_str, kind=kind,
@@ -491,6 +735,10 @@ def parse_csv_entries(text: str, defaults: dict) -> list:
                 credit=cells["credit"] or defaults.get("credit", ""),
                 source_url=(cells["source_url"]
                             or defaults.get("source_url", "")),
+                license_checked_on=(
+                    cells["license_checked_on"]
+                    or defaults.get("license_checked_on", "")),
+                attribution_required=attribution_required,
                 human_edited=human_edited,
                 notes=cells["notes"] or defaults.get("notes", ""),
             ))
@@ -726,19 +974,67 @@ def _attribution_entry(row: dict, defaults: dict) -> dict:
 # ("MIT License", "CC BY", "CC-BY 4.0", "mit") draw a warning with a
 # suggested canonical spelling, because those are usually typos that
 # later break license grouping in credits and disclosure drafts.
+# Identifiers below are the ones commonly met on game assets and
+# their tooling (code, fonts, sounds, data), taken from the official
+# SPDX License List (https://spdx.org/licenses/, list 3.29.0 checked
+# 2026-12-19). This is deliberately not the full list: an identifier
+# missing here only means no near-miss warning is offered for it.
 SPDX_LICENSE_IDS = frozenset({
-    "0BSD", "MIT", "MIT-0", "ISC", "Zlib", "Unlicense", "BSL-1.0",
-    "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "MPL-2.0",
-    "EPL-1.0", "EPL-2.0", "EUPL-1.2", "OFL-1.1",
+    # Permissive code licenses.
+    "0BSD", "MIT", "MIT-0", "MIT-Modern-Variant", "ISC", "Zlib",
+    "zlib-acknowledgement", "Unlicense", "blessing", "WTFPL",
+    "BSL-1.0", "BlueOak-1.0.0", "curl", "FTL", "HPND", "ICU",
+    "IJG", "Libpng", "libpng-2.0", "bzip2-1.0.6", "NCSA",
+    "OpenSSL", "PostgreSQL", "Python-2.0", "PSF-2.0", "Ruby",
+    "Unicode-DFS-2016", "Unicode-3.0", "UPL-1.0", "W3C", "X11",
+    "ZPL-2.1", "Apache-1.1", "Apache-2.0",
+    "Artistic-1.0", "Artistic-2.0",
+    "BSD-1-Clause", "BSD-2-Clause", "BSD-2-Clause-Patent",
+    "BSD-3-Clause", "BSD-3-Clause-Clear", "BSD-4-Clause",
+    "PHP-3.0", "PHP-3.01",
+    # Copyleft and source-available licenses.
+    "MPL-1.1", "MPL-2.0", "EPL-1.0", "EPL-2.0",
+    "EUPL-1.1", "EUPL-1.2", "CDDL-1.0", "CDDL-1.1", "CPL-1.0",
+    "MS-PL", "MS-RL", "OSL-3.0",
+    "GPL-1.0-only", "GPL-1.0-or-later",
     "GPL-2.0-only", "GPL-2.0-or-later",
     "GPL-3.0-only", "GPL-3.0-or-later",
+    "LGPL-2.0-only", "LGPL-2.0-or-later",
     "LGPL-2.1-only", "LGPL-2.1-or-later",
     "LGPL-3.0-only", "LGPL-3.0-or-later",
+    "AGPL-1.0-only", "AGPL-1.0-or-later",
     "AGPL-3.0-only", "AGPL-3.0-or-later",
-    "CC0-1.0", "CC-BY-3.0", "CC-BY-4.0",
-    "CC-BY-SA-3.0", "CC-BY-SA-4.0", "CC-BY-NC-4.0",
-    "CC-BY-NC-SA-4.0", "CC-BY-ND-4.0", "CC-BY-NC-ND-4.0",
+    "GFDL-1.3-only", "GFDL-1.3-or-later",
+    "SSPL-1.0", "Elastic-2.0", "BUSL-1.1",
+    "PolyForm-Noncommercial-1.0.0",
+    # Creative Commons, data, and font licenses.
+    "CC0-1.0", "CC-PDM-1.0",
+    "CC-BY-2.0", "CC-BY-2.5", "CC-BY-3.0", "CC-BY-4.0",
+    "CC-BY-SA-2.0", "CC-BY-SA-2.5",
+    "CC-BY-SA-3.0", "CC-BY-SA-4.0",
+    "CC-BY-NC-3.0", "CC-BY-NC-4.0",
+    "CC-BY-NC-SA-3.0", "CC-BY-NC-SA-4.0",
+    "CC-BY-ND-3.0", "CC-BY-ND-4.0",
+    "CC-BY-NC-ND-3.0", "CC-BY-NC-ND-4.0",
+    "ODbL-1.0", "ODC-By-1.0", "PDDL-1.0",
+    "CDLA-Permissive-2.0", "CDLA-Sharing-1.0", "OGL-UK-3.0",
+    "OFL-1.0", "OFL-1.1", "Ubuntu-font-1.0",
+    "Bitstream-Vera", "IPA", "LAL-1.3",
     "LicenseRef-Proprietary",
+})
+# Common SPDX license exceptions, valid after WITH in an expression
+# (e.g. "GPL-2.0-only WITH Classpath-exception-2.0").
+SPDX_EXCEPTION_IDS = frozenset({
+    "389-exception", "Autoconf-exception-2.0",
+    "Autoconf-exception-3.0", "Bison-exception-2.2",
+    "Classpath-exception-2.0", "CLISP-exception-2.0",
+    "cryptsetup-OpenSSL-exception", "Font-exception-2.0",
+    "freertos-exception-2.0", "GCC-exception-3.1",
+    "GPL-CC-1.0", "KiCad-libraries-exception",
+    "LGPL-3.0-linking-exception", "LLVM-exception",
+    "OpenJDK-assembly-exception-1.0", "openvpn-openssl-exception",
+    "Swift-exception", "Universal-FOSS-exception-1.0",
+    "x11vnc-openssl-exception",
 })
 # Normalized spelling -> canonical identifier, for the near misses
 # that punctuation/case normalization alone cannot resolve.
@@ -767,6 +1063,42 @@ _LICENSE_ALIASES = {
     "gplv2": "GPL-2.0-only",
     "gplv3": "GPL-3.0-only",
     "lgplv3": "LGPL-3.0-only",
+    # Deprecated bare GNU identifiers and "+" or-later spellings.
+    "gpl-1": "GPL-1.0-only",
+    "gpl-1.0": "GPL-1.0-only",
+    "gpl-2.0": "GPL-2.0-only",
+    "gpl-3.0": "GPL-3.0-only",
+    "lgpl-2": "LGPL-2.0-only",
+    "lgpl-2.0": "LGPL-2.0-only",
+    "lgpl-3.0": "LGPL-3.0-only",
+    "agpl-1": "AGPL-1.0-only",
+    "agpl-3.0": "AGPL-3.0-only",
+    "gpl-2.0+": "GPL-2.0-or-later",
+    "gpl-3.0+": "GPL-3.0-or-later",
+    "lgpl-2.1+": "LGPL-2.1-or-later",
+    "lgpl-3.0+": "LGPL-3.0-or-later",
+    "agpl-3.0+": "AGPL-3.0-or-later",
+    "gfdl-1.3": "GFDL-1.3-or-later",
+    "gfdl-1.3+": "GFDL-1.3-or-later",
+    # Shorthands for the identifiers added above.
+    "bsd-1": "BSD-1-Clause",
+    "bsd-4": "BSD-4-Clause",
+    "artistic-2": "Artistic-2.0",
+    "blueoak": "BlueOak-1.0.0",
+    "busl": "BUSL-1.1",
+    "cc-pdm": "CC-PDM-1.0",
+    "cddl": "CDDL-1.0",
+    "cpl": "CPL-1.0",
+    "elastic": "Elastic-2.0",
+    "eupl": "EUPL-1.2",
+    "odbl": "ODbL-1.0",
+    "pddl": "PDDL-1.0",
+    "php": "PHP-3.01",
+    "psf": "PSF-2.0",
+    "python": "Python-2.0",
+    "sspl": "SSPL-1.0",
+    "upl": "UPL-1.0",
+    "zpl": "ZPL-2.1",
 }
 # Wording that marks a deliberate free-form license statement rather
 # than an identifier typo; never warned about.
@@ -790,13 +1122,24 @@ def _is_spdx_expression(value: str) -> bool:
     tokens = re.findall(r"[^\s()]+", value)
     if not tokens:
         return False
+    after_with = False
     for token in tokens:
-        if token in ("AND", "OR", "WITH"):
+        if token in ("AND", "OR"):
+            after_with = False
+            continue
+        if token == "WITH":
+            after_with = True
+            continue
+        if after_with:
+            # Only a known exception identifier may follow WITH.
+            if token not in SPDX_EXCEPTION_IDS:
+                return False
+            after_with = False
             continue
         if token in SPDX_LICENSE_IDS or token.startswith("LicenseRef-"):
             continue
         return False
-    return True
+    return not after_with
 
 
 def license_suggestion(value: str):
@@ -846,16 +1189,28 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
     glob_res_folded = {p: glob_to_regex(p, ignore_case=True)
                        for p in glob_res}
 
-    def glob_covers(path: str) -> bool:
-        return (any(regex.match(path) for regex in glob_res.values())
-                or any(regex.match(path)
-                       for regex in glob_res_folded.values()))
+    # Match each glob once against only its literal-prefix candidates
+    # (see _GlobCandidates) instead of every asset against every
+    # glob. The matched lists feed the unrecorded check, the dangling
+    # check, and the per-entry file counts below.
+    glob_matched = {}
+    glob_covered = set()
+    if glob_res:
+        asset_index = _GlobCandidates(assets)
+        for pattern in glob_res:
+            matched = [
+                a for a in asset_index.candidates(pattern)
+                if glob_res[pattern].match(a)
+                or glob_res_folded[pattern].match(a)
+            ]
+            glob_matched[pattern] = matched
+            glob_covered.update(matched)
 
     unrecorded = [
         a for a in assets
         if a not in exact_paths
         and a.casefold() not in folded_paths
-        and not glob_covers(a)
+        and a not in glob_covered
     ]
     missing_license = [
         e["path"] for e in entries if not str(e.get("license", "")).strip()
@@ -875,14 +1230,28 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
         and (not str(e.get("tool", "")).strip()
              or not str(e.get("model", "")).strip())
     ]
+    # Display obligation recorded but no credit line to display.
+    attribution_missing_credit = [
+        e["path"] for e in entries
+        if e.get("attribution_required") is True
+        and not str(e.get("credit", "")).strip()
+    ]
     all_files_set = set(all_files)
     all_files_folded = {f.casefold() for f in all_files}
     dangling = []
+    all_index = None
     for e in entries:
         p = e["path"]
         if is_glob(p):
+            # A glob matching any asset file cannot be dangling; only
+            # the rest need the all-files candidate check.
+            if glob_matched[p]:
+                continue
+            if all_index is None:
+                all_index = _GlobCandidates(all_files)
             if not any(glob_res[p].match(f)
-                       or glob_res_folded[p].match(f) for f in all_files):
+                       or glob_res_folded[p].match(f)
+                       for f in all_index.candidates(p)):
                 dangling.append(p)
         elif (p not in all_files_set
               and p.casefold() not in all_files_folded
@@ -924,9 +1293,7 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
         if path in entry_file_counts:
             continue
         if is_glob(path):
-            matched = [a for a in assets
-                       if glob_res[path].match(a)
-                       or glob_res_folded[path].match(a)]
+            matched = glob_matched[path]
         elif path in assets_set:
             matched = [path]
         elif path.casefold() in assets_folded:
@@ -963,6 +1330,7 @@ def audit(project: Path, ledger: dict, extra_excludes=()) -> dict:
         "missing_license": missing_license,
         "license_warnings": license_warnings,
         "missing_ai_info": missing_ai_info,
+        "attribution_missing_credit": attribution_missing_credit,
         "dangling_entries": dangling,
         "duplicate_entries": duplicate_entries,
         "empty_entries": empty_entries,
@@ -975,8 +1343,8 @@ def problem_count(result: dict, strict_license: bool = False) -> int:
     total = sum(
         len(result[k])
         for k in ("unrecorded_files", "missing_license",
-                  "missing_ai_info", "dangling_entries",
-                  "duplicate_entries")
+                  "missing_ai_info", "attribution_missing_credit",
+                  "dangling_entries", "duplicate_entries")
     )
     if strict_license:
         total += len(result.get("license_warnings", []))
@@ -1003,9 +1371,13 @@ def load_config(project: Path) -> dict:
 
     Supported keys are ``exclude`` (a list of directory names/globs),
     ``strict_license`` (a boolean scan default),
-    ``report_format`` (``md``, ``html``, or ``json``), and
+    ``report_format`` (``md``, ``html``, or ``json``),
     ``show_path`` (a boolean: print the full project path instead of
-    just the folder name in scan/stats output). Unknown keys
+    just the folder name in scan/stats output), and the confirmed
+    Steam disclosure answers ``live_generated`` / ``store_ai``
+    (booleans) with ``guardrails`` / ``store_ai_details`` (strings;
+    see ``report --live-generated``), and the itch.io code answer
+    ``itch_code`` (boolean; see ``report --itch-code``). Unknown keys
     and wrong types are errors rather than being silently ignored, so
     a typo cannot quietly disable a default the user meant to set.
     Command-line options take precedence over these defaults.
@@ -1013,7 +1385,10 @@ def load_config(project: Path) -> dict:
     path = project / CONFIG_NAME
     if not path.exists():
         return {"exclude": [], "strict_license": None,
-                "report_format": None, "show_path": None}
+                "report_format": None, "show_path": None,
+                "live_generated": None, "store_ai": None,
+                "guardrails": None, "store_ai_details": None,
+                "itch_code": None}
     if not path.is_file():
         raise _config_error(path, "config path is not a file")
     try:
@@ -1026,6 +1401,7 @@ def load_config(project: Path) -> dict:
         raise _config_error(path, f"config is not valid JSON ({exc})")
     except OSError as exc:
         raise _config_error(path, f"cannot read config ({exc})")
+    _reject_lone_surrogates(data, "config", path, "config file")
     if not isinstance(data, dict):
         raise _config_error(
             path, "top level must be a JSON object with keys: "
@@ -1068,10 +1444,24 @@ def load_config(project: Path) -> dict:
     if show_path is not None and not isinstance(show_path, bool):
         raise _config_error(path, "'show_path' must be true or false")
 
+    answers = {}
+    for key in ("live_generated", "store_ai", "itch_code"):
+        value = data.get(key)
+        if value is not None and not isinstance(value, bool):
+            raise _config_error(path, f"'{key}' must be true or false")
+        answers[key] = value
+    for key in ("guardrails", "store_ai_details"):
+        value = data.get(key)
+        if value is not None and not isinstance(value, str):
+            raise _config_error(path, f"'{key}' must be a string")
+        answers[key] = value.strip() if isinstance(value, str) \
+            and value.strip() else None
+
     return {"exclude": normalized_exclude,
             "strict_license": strict_license,
             "report_format": report_format,
-            "show_path": show_path}
+            "show_path": show_path,
+            **answers}
 
 
 def _project_label(project: Path, show_path: bool) -> str:
@@ -1216,6 +1606,9 @@ def _add_from_csv(args, project: Path, path: Path, ledger: dict) -> int:
         "kind": args.kind, "origin": args.origin, "tool": args.tool,
         "model": args.model, "license": args.license,
         "credit": args.credit, "source_url": args.source_url,
+        "license_checked_on": args.license_checked_on,
+        "attribution_required": _cli_attribution(
+            args.attribution_required),
         "human_edited": args.human_edited, "notes": args.notes,
     }
     # All rows validated here, before anything is written.
@@ -1255,6 +1648,9 @@ def _add_from_attribution(args, project: Path, path: Path,
         "kind": args.kind, "origin": args.origin, "tool": args.tool,
         "model": args.model, "license": args.license,
         "credit": args.credit, "source_url": args.source_url,
+        "license_checked_on": args.license_checked_on,
+        "attribution_required": _cli_attribution(
+            args.attribution_required),
         "human_edited": args.human_edited, "notes": args.notes,
     }
     parsed, unparsed = parse_attribution_entries(text, defaults)
@@ -1278,6 +1674,13 @@ def _add_from_attribution(args, project: Path, path: Path,
           f"ledger now has {_entry_count(len(ledger['entries']))}")
     # Rows left behind are a problem the caller should notice.
     return 1 if unparsed else 0
+
+
+def _cli_attribution(value):
+    """--attribution-required yes/no/unknown -> True/False/None."""
+    if value is None or value == "unknown":
+        return None
+    return value == "yes"
 
 
 def cmd_add(args) -> int:
@@ -1338,7 +1741,11 @@ def cmd_add(args) -> int:
             path_str, kind=kind, origin=args.origin or "self-made",
             tool=args.tool,
             model=args.model, license_=args.license, credit=args.credit,
-            source_url=args.source_url, human_edited=args.human_edited,
+            source_url=args.source_url,
+            license_checked_on=args.license_checked_on,
+            attribution_required=_cli_attribution(
+                args.attribution_required),
+            human_edited=args.human_edited,
             notes=args.notes,
         ))
         existing.add(path_str)
@@ -1366,6 +1773,10 @@ _GITHUB_SCAN_PROBLEMS = (
      "ledger entry {path} has an empty license"),
     ("missing_ai_info", "AI entry missing tool or model",
      "AI ledger entry {path} is missing its tool or model"),
+    ("attribution_missing_credit",
+     "Attribution required but credit line empty",
+     "ledger entry {path} requires attribution but has no "
+     "credit line"),
     ("dangling_entries", "Ledger entry pointing at a missing file",
      "ledger entry {path} points at a missing file"),
     ("duplicate_entries", "Duplicate ledger entry",
@@ -1440,7 +1851,9 @@ def _print_github_scan(result, strict_license: bool = False) -> None:
 # --------------------------------------------------------------------------
 
 _ENTRY_DEFAULTS = {"tool": "", "model": "", "license": "", "credit": "",
-                   "source_url": "", "human_edited": False, "notes": ""}
+                   "source_url": "", "license_checked_on": "",
+                   "attribution_required": None,
+                   "human_edited": False, "notes": ""}
 
 
 def _normalized_entry(entry: dict) -> dict:
@@ -1681,6 +2094,8 @@ _UPDATE_FIELDS = (
     ("new_path", "path"), ("kind", "kind"), ("origin", "origin"),
     ("tool", "tool"), ("model", "model"), ("license", "license"),
     ("credit", "credit"), ("source_url", "source_url"),
+    ("license_checked_on", "license_checked_on"),
+    ("attribution_required", "attribution_required"),
     ("human_edited", "human_edited"), ("notes", "notes"),
 )
 
@@ -1705,11 +2120,18 @@ def cmd_update(args) -> int:
         raise LedgerError(
             "nothing to update: give at least one field option "
             "(--license, --origin, --tool, --model, --credit, "
-            "--source-url, --kind, --human-edited/--no-human-edited, "
-            "--notes, --new-path)"
+            "--source-url, --license-checked-on, "
+            "--attribution-required, --kind, "
+            "--human-edited/--no-human-edited, --notes, --new-path)"
         )
     if "path" in changes:
         changes["path"] = validate_entry_path(changes["path"])
+    if "license_checked_on" in changes:
+        changes["license_checked_on"] = validate_license_checked_on(
+            changes["license_checked_on"])
+    if "attribution_required" in changes:
+        changes["attribution_required"] = _cli_attribution(
+            changes["attribution_required"])
     wanted = validate_entry_path(args.path)
     project = resolve_project(args.project)
     path = ledger_path(project, args.ledger)
@@ -1744,7 +2166,7 @@ def cmd_update(args) -> int:
         for _dest, field in _UPDATE_FIELDS:
             if field not in changes:
                 continue
-            old = entry.get(field, "" if field != "human_edited" else False)
+            old = entry.get(field, _ENTRY_DEFAULTS.get(field, ""))
             if old != changes[field]:
                 diffs.append(f"{field}: {old!r} -> {changes[field]!r}")
                 entry[field] = changes[field]
@@ -1769,8 +2191,9 @@ def cmd_update(args) -> int:
 # --------------------------------------------------------------------------
 
 _BASELINE_KINDS = ("unrecorded_files", "missing_license",
-                   "missing_ai_info", "dangling_entries",
-                   "duplicate_entries", "empty_entries")
+                   "missing_ai_info", "attribution_missing_credit",
+                   "dangling_entries", "duplicate_entries",
+                   "empty_entries")
 
 
 def _problem_items(result: dict) -> list:
@@ -1828,6 +2251,7 @@ def _load_baseline(path: Path) -> list:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise LedgerError(f"cannot read baseline: {path} ({exc})")
+    _reject_lone_surrogates(data, "baseline", path, "baseline file")
     problems = data.get("problems") if isinstance(data, dict) else None
     if not isinstance(problems, list) or any(
             not isinstance(p, dict)
@@ -1958,6 +2382,9 @@ def cmd_scan(args) -> int:
                        result["missing_license"])
         _print_section("AI entries missing tool or model",
                        result["missing_ai_info"])
+        _print_section(
+            "entries requiring attribution but with no credit line",
+            result.get("attribution_missing_credit", []))
         _print_section("entries pointing at missing files",
                        result["dangling_entries"])
         _print_section("duplicate entries (same path recorded more "
@@ -2013,7 +2440,8 @@ def _distribution(entries, field, blank_label):
     return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
-def compute_stats(project: Path, ledger: dict, extra_excludes=()) -> dict:
+def compute_stats(project: Path, ledger: dict, extra_excludes=(),
+                  audit_result=None) -> dict:
     """Aggregate ledger statistics; writes nothing.
 
     Distributions by origin/kind include every known value (zero
@@ -2021,14 +2449,17 @@ def compute_stats(project: Path, ledger: dict, extra_excludes=()) -> dict:
     are free text, so only values present appear, most common first,
     with blanks grouped under a label. Coverage reuses the audit:
     an asset file counts as recorded exactly when ``scan`` would not
-    report it as unrecorded.
+    report it as unrecorded. Callers that already ran ``audit`` for
+    the same project/ledger/excludes pass it as ``audit_result`` so
+    the project is not walked twice (JSON report did exactly that).
     """
     entries = ledger["entries"]
     total = len(entries)
     ai_entries = [e for e in entries if e.get("origin") in AI_ORIGINS]
     human_edited = [e for e in entries if e.get("human_edited")]
     ai_human_edited = [e for e in ai_entries if e.get("human_edited")]
-    result = audit(project, ledger, extra_excludes)
+    result = audit_result if audit_result is not None else audit(
+        project, ledger, extra_excludes)
     assets_found = result["assets_found"]
     unrecorded = len(result["unrecorded_files"])
     recorded = assets_found - unrecorded
@@ -2135,13 +2566,20 @@ def cmd_stats(args) -> int:
 
 
 def filter_entries(entries, origin=None, kind=None, tool=None,
-                   license_text=None, missing_license=False, ai=False):
+                   license_text=None, missing_license=False, ai=False,
+                   missing_credit=False, attribution_required=None,
+                   missing_license_checked_on=False):
     """Entries matching every given filter (AND).
 
     ``origin``/``kind`` match exactly; ``tool``/``license_text`` match
     as case-insensitive substrings so ``--license cc-by`` finds both
     CC-BY-4.0 and CC-BY-SA-4.0. ``missing_license`` keeps entries
     whose license is empty or whitespace; ``ai`` keeps AI origins.
+    ``missing_credit`` keeps entries with an empty credit line;
+    ``attribution_required`` is True/False/None-as-unknown (the
+    string ``"unknown"`` keeps entries whose obligation is not
+    decided yet); ``missing_license_checked_on`` keeps entries with
+    no recorded license check date.
     """
     def matches(entry):
         if origin is not None and entry.get("origin") != origin:
@@ -2158,6 +2596,19 @@ def filter_entries(entries, origin=None, kind=None, tool=None,
             return False
         if license_text is not None and license_text.casefold() not in \
                 license_value.casefold():
+            return False
+        if missing_credit and str(
+                entry.get("credit", "")).strip():
+            return False
+        if attribution_required is not None:
+            obligation = entry.get("attribution_required")
+            if attribution_required == "unknown":
+                if obligation is not None:
+                    return False
+            elif obligation is not attribution_required:
+                return False
+        if missing_license_checked_on and str(
+                entry.get("license_checked_on", "")).strip():
             return False
         return True
 
@@ -2183,7 +2634,13 @@ def cmd_list(args) -> int:
     matched = filter_entries(
         entries, origin=args.origin, kind=args.kind, tool=args.tool,
         license_text=args.license,
-        missing_license=args.missing_license, ai=args.ai)
+        missing_license=args.missing_license, ai=args.ai,
+        missing_credit=args.missing_credit,
+        attribution_required=(
+            {"yes": True, "no": False}.get(
+                args.attribution_required,
+                args.attribution_required)),
+        missing_license_checked_on=args.missing_license_checked_on)
     if args.json:
         print(json.dumps(
             {"count": len(matched), "total": len(entries),
@@ -2270,6 +2727,63 @@ def _notes_marker_entries(entries):
             if _NOTES_MARKER_RE.search(str(e.get("notes", "")))]
 
 
+def _pre_generated_draft_lines(groups, entry_file_counts=None,
+                               entry_kind_breakdowns=None) -> list:
+    """Paste-ready pre-generated disclosure lines for AI groups."""
+    draft = [
+        "This game contains content created with the help of AI "
+        "tools that ships with the game and is consumed by "
+        "players, in the following areas:",
+        "",
+    ]
+    for (kind, tool), items in groups.items():
+        models = sorted({str(e.get("model", "")).strip()
+                         for e in items if str(e.get("model", "")).strip()})
+        edited = sum(1 for e in items if e.get("human_edited"))
+        generated = sum(1 for e in items
+                        if e.get("origin") == "ai-generated")
+        assisted = sum(1 for e in items
+                       if e.get("origin") == "ai-assisted")
+        origin_parts = []
+        if generated:
+            origin_parts.append(f"{generated} AI-generated")
+        if assisted:
+            origin_parts.append(f"{assisted} AI-assisted")
+        covering = ""
+        file_count = _group_file_count(items, entry_file_counts)
+        if file_count is not None and file_count > len(items):
+            covering = f", covering {file_count} file(s)"
+        breakdown_text = ""
+        if kind == "mixed":
+            breakdown = _group_kind_breakdown(
+                items, entry_kind_breakdowns)
+            if breakdown:
+                breakdown_text = (
+                    "; estimated kind breakdown by file "
+                    f"extension: {_format_kind_breakdown(breakdown)}")
+        line = (f"- {kind} assets ({len(items)} recorded item(s)"
+                f"{covering}: {', '.join(origin_parts)}"
+                f"{breakdown_text}), "
+                f"created with the help of {tool}")
+        if models:
+            line += f" (model(s): {', '.join(models)})"
+        if edited:
+            line += (f"; {edited} item(s) were further edited by a "
+                     f"human before shipping")
+        draft.append(line + ".")
+    draft += [
+        "",
+        "All content created with the help of AI tools was "
+        "reviewed by the developer before release and follows the "
+        "same content rules as the rest of the game.",
+        "",
+        "The game contains no illegal or infringing content, and "
+        "its store page and marketing materials accurately "
+        "represent the game.",
+    ]
+    return draft
+
+
 def render_steam_disclosure(ledger: dict, generated_on=None,
                             entry_file_counts=None,
                             entry_kind_breakdowns=None,
@@ -2302,57 +2816,8 @@ def render_steam_disclosure(ledger: dict, generated_on=None,
             "",
         ]
     else:
-        draft = [
-            "This game contains content created with the help of AI "
-            "tools that ships with the game and is consumed by "
-            "players, in the following areas:",
-            "",
-        ]
-        for (kind, tool), items in groups.items():
-            models = sorted({str(e.get("model", "")).strip()
-                             for e in items if str(e.get("model", "")).strip()})
-            edited = sum(1 for e in items if e.get("human_edited"))
-            generated = sum(1 for e in items
-                            if e.get("origin") == "ai-generated")
-            assisted = sum(1 for e in items
-                           if e.get("origin") == "ai-assisted")
-            origin_parts = []
-            if generated:
-                origin_parts.append(f"{generated} AI-generated")
-            if assisted:
-                origin_parts.append(f"{assisted} AI-assisted")
-            covering = ""
-            file_count = _group_file_count(items, entry_file_counts)
-            if file_count is not None and file_count > len(items):
-                covering = f", covering {file_count} file(s)"
-            breakdown_text = ""
-            if kind == "mixed":
-                breakdown = _group_kind_breakdown(
-                    items, entry_kind_breakdowns)
-                if breakdown:
-                    breakdown_text = (
-                        "; estimated kind breakdown by file "
-                        f"extension: {_format_kind_breakdown(breakdown)}")
-            line = (f"- {kind} assets ({len(items)} recorded item(s)"
-                    f"{covering}: {', '.join(origin_parts)}"
-                    f"{breakdown_text}), "
-                    f"created with the help of {tool}")
-            if models:
-                line += f" (model(s): {', '.join(models)})"
-            if edited:
-                line += (f"; {edited} item(s) were further edited by a "
-                         f"human before shipping")
-            draft.append(line + ".")
-        draft += [
-            "",
-            "All content created with the help of AI tools was "
-            "reviewed by the developer before release and follows the "
-            "same content rules as the rest of the game.",
-            "",
-            "The game contains no illegal or infringing content, and "
-            "its store page and marketing materials accurately "
-            "represent the game.",
-        ]
+        draft = _pre_generated_draft_lines(
+            groups, entry_file_counts, entry_kind_breakdowns)
         lines += ["```text", *draft, "```", ""]
         lines += [
             "The last sentence of the draft (no illegal or infringing "
@@ -2407,6 +2872,526 @@ def render_steam_disclosure(ledger: dict, generated_on=None,
         "wording for where each category belongs.",
         "",
     ]
+    lines += _evidence_lines(ledger["entries"])
+    return "\n".join(lines)
+
+
+ITCH_DISCLOSURE_URL = (
+    "https://itch.io/t/4309690/generative-ai-disclosure-tagging"
+)
+
+# itch.io asks whether generative AI was used, and in which areas:
+# Graphics, Sound, Text & Dialog, and Code. Ledger kinds map onto
+# the first three; font/other (and mixed entries whose kind
+# breakdown is unknown) do not map cleanly, so they are listed as
+# needing a manual category choice instead of being guessed.
+ITCH_CATEGORIES = ("Graphics", "Sound", "Text & Dialog", "Code")
+ITCH_CATEGORY_BY_KIND = {
+    "texture": "Graphics",
+    "model": "Graphics",
+    "audio": "Sound",
+    "text": "Text & Dialog",
+    "localization": "Text & Dialog",
+}
+
+ITCH_DISCLAIMER = (
+    "> **Not legal advice.** This document was generated from the "
+    "records in `asset-ledger.json`; it reports what those records "
+    "say and does not verify that any recorded license is genuine. "
+    "itch.io's disclosure rules change: always check the current "
+    "itch.io generative AI disclosure requirements before "
+    "submitting, and edit this draft yourself before copying its "
+    "answers into your project page settings."
+)
+
+
+def _normalize_itch_code(value):
+    """Confirmed itch.io Code answer as True, False, or None.
+
+    Accepts only a boolean, None, or the CLI strings ``"yes"`` /
+    ``"no"``. Anything else is a LedgerError rather than being
+    silently read as "no" (a stray string) or leaking into the
+    JSON report as a non-boolean category value.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if value == "yes":
+        return True
+    if value == "no":
+        return False
+    raise LedgerError(
+        "itch_code must be true or false (or --itch-code yes/no), "
+        f"got {value!r}")
+
+
+def _itch_summary(entries, entry_kind_breakdowns=None,
+                  itch_code=None) -> dict:
+    """itch.io disclosure answers derived from the ledger records.
+
+    ``categories`` maps each itch area to whether recorded AI
+    entries fall in it (Code comes from the confirmed
+    ``--itch-code`` answer, since code is not a ledger asset;
+    None when unanswered). While ``unmapped`` items exist, an
+    asset area with no mapped entry yet is None (unknown), not
+    False: a manually classified item may still belong there, so
+    asserting "no" would be a guess. An area already True stays
+    True. ``uses_ai`` is True when any AI entry or a yes code
+    answer exists, False only when there are no AI entries and
+    code is confirmed no, and None when the code answer is
+    still missing. AI entries whose kind does not map to an
+    itch area are listed in ``unmapped`` rather than guessed
+    into a category; a mixed entry maps through its estimated
+    kind breakdown when one is known.
+    """
+    itch_code = _normalize_itch_code(itch_code)
+    ai_entries = [e for e in entries
+                  if e.get("origin") in AI_ORIGINS]
+    by_category = {c: [] for c in ITCH_CATEGORIES}
+    unmapped = []
+    for e in ai_entries:
+        kind = e.get("kind", "other")
+        if kind == "mixed":
+            breakdown = (entry_kind_breakdowns or {}).get(
+                e["path"], {})
+            mapped = sorted({ITCH_CATEGORY_BY_KIND[k]
+                             for k in breakdown
+                             if k in ITCH_CATEGORY_BY_KIND})
+            if mapped and all(k in ITCH_CATEGORY_BY_KIND
+                              for k in breakdown):
+                for category in mapped:
+                    by_category[category].append(e)
+                continue
+            unmapped.append(e)
+            for category in mapped:
+                if e not in by_category[category]:
+                    by_category[category].append(e)
+            continue
+        category = ITCH_CATEGORY_BY_KIND.get(kind)
+        if category is None:
+            unmapped.append(e)
+        else:
+            by_category[category].append(e)
+    categories = {
+        c: (True if by_category[c]
+            else None if unmapped else False)
+        for c in ITCH_CATEGORIES[:3]}
+    categories["Code"] = itch_code
+    if ai_entries or itch_code:
+        uses_ai = True
+    elif itch_code is False:
+        uses_ai = False
+    else:
+        uses_ai = None
+    return {
+        "uses_ai": uses_ai,
+        "categories": categories,
+        "by_category": by_category,
+        "unmapped": unmapped,
+        "ai_entries": ai_entries,
+        "itch_code": itch_code,
+    }
+
+
+def _resolve_itch_code(args, config: dict):
+    """Confirmed itch.io Code answer: True, False, or None.
+
+    From ``report --itch-code yes/no`` or the ``itch_code``
+    config key; the command line wins. Independent of the Steam
+    confirmed answers: answering only this question is fine.
+    """
+    value = getattr(args, "itch_code", None)
+    if value is None:
+        value = config.get("itch_code")
+    return _normalize_itch_code(value)
+
+
+def render_itch_disclosure(ledger: dict, generated_on=None,
+                           entry_kind_breakdowns=None,
+                           include_notes=True,
+                           itch_code=None) -> str:
+    """itch.io generative AI disclosure answers (worksheet draft).
+
+    Maps recorded AI entries onto itch.io's Graphics / Sound /
+    Text & Dialog areas, takes Code from the confirmed
+    ``--itch-code`` answer (code is not recorded in the ledger),
+    and leaves anything the records cannot answer as an explicit
+    confirm item instead of guessing.
+    """
+    if generated_on is None:
+        generated_on = date.today()
+    summary = _itch_summary(ledger["entries"],
+                            entry_kind_breakdowns, itch_code)
+    itch_code = summary["itch_code"]
+    categories = summary["categories"]
+    lines = [
+        "# itch.io AI Disclosure — draft",
+        "",
+        f"- Generated: {generated_on.isoformat()}",
+        f"- Official source: {ITCH_DISCLOSURE_URL} "
+        f"(itch.io generative AI disclosure tagging). Re-check "
+        f"the current itch.io requirements before submitting; "
+        f"the categories and wording can change.",
+        "",
+        ITCH_DISCLAIMER,
+        "",
+        "## Disclosure answers",
+        "",
+    ]
+    if summary["uses_ai"] is True:
+        lines += [
+            "Generative AI was used: **yes** (based on the "
+            "records below"
+            + ("" if summary["ai_entries"]
+               else " and the confirmed code answer")
+            + ").",
+            "",
+        ]
+    elif summary["uses_ai"] is False:
+        lines += [
+            "Generative AI was used: **no**. No AI-generated or "
+            "AI-assisted entries are recorded in the ledger, and "
+            "code is confirmed as not AI-assisted "
+            "(`--itch-code no`). If both are accurate, answer "
+            "no in the itch.io disclosure field.",
+            "",
+        ]
+    else:
+        lines += [
+            "Generative AI was used: **confirm before "
+            "submitting**. No AI-generated or AI-assisted "
+            "entries are recorded in the ledger, but code is "
+            "not recorded in the ledger either: if AI tools "
+            "helped write the code, answer yes and check Code "
+            "below; otherwise answer no. Re-run with "
+            "`--itch-code yes` or `--itch-code no` to record "
+            "the confirmed answer here.",
+            "",
+        ]
+    lines += ["Areas where generative AI was used:", ""]
+    for category in ITCH_CATEGORIES:
+        items = summary["by_category"][category]
+        if category == "Code":
+            if itch_code is True:
+                lines.append(
+                    "- [x] Code — confirmed with "
+                    "`--itch-code yes` (code is not recorded "
+                    "in the ledger).")
+            elif itch_code is False:
+                lines.append(
+                    "- [ ] Code — confirmed no with "
+                    "`--itch-code no`.")
+            else:
+                lines.append(
+                    "- [ ] Code — confirm: did AI tools help "
+                    "write the code? The ledger records assets, "
+                    "not code, so this cannot be derived. "
+                    "Answer with `--itch-code yes/no`.")
+            continue
+        if items:
+            kinds = sorted({str(e.get("kind", "other"))
+                            for e in items})
+            tools = sorted({str(e.get("tool", "")).strip()
+                            or "(tool not recorded)"
+                            for e in items})
+            lines.append(
+                f"- [x] {category} — {len(items)} recorded AI "
+                f"item(s) ({', '.join(kinds)}), made with "
+                f"{', '.join(tools)}.")
+        elif summary["unmapped"]:
+            lines.append(
+                f"- [ ] {category} — confirm: a manual-category "
+                f"item below may belong here, so this area is "
+                f"not decided yet.")
+        else:
+            lines.append(f"- [ ] {category}")
+    lines.append("")
+    if summary["unmapped"]:
+        lines += [
+            "### Recorded AI items needing a manual category",
+            "",
+            "These entries' kinds (font, other, or mixed "
+            "without a known kind breakdown) do not map "
+            "cleanly onto an itch.io area. Decide which area "
+            "each belongs to before submitting; they still "
+            "count toward the yes answer above.",
+            "",
+        ]
+        for e in summary["unmapped"]:
+            note = (f" — {e['notes']}"
+                    if include_notes and e.get("notes") else "")
+            lines.append(
+                f"- `{e['path']}` (kind: {e.get('kind')}, "
+                f"{e.get('origin')}){note}")
+        lines.append("")
+    checked = [c for c in ITCH_CATEGORIES if categories[c]]
+    # A paste-ready block listing "the following areas" asserts a
+    # complete list, so it is withheld while the Code answer is
+    # missing or manual-category items could add an area.
+    incomplete = []
+    if itch_code is None:
+        incomplete.append(
+            "confirm the Code answer (`--itch-code yes/no`)")
+    if summary["unmapped"]:
+        incomplete.append(
+            "assign each manual-category item above to an "
+            "itch.io area (or record a kind that maps cleanly)")
+    if incomplete and summary["uses_ai"] is True:
+        lines += [
+            "## Project page description", "",
+            "No paste-ready text yet: the area list is not "
+            "complete, and a copied block would omit areas "
+            "that may still apply. First "
+            + " and ".join(incomplete)
+            + ", then re-run `report`.",
+            "",
+        ]
+    elif summary["uses_ai"] is True:
+        lines += ["## Project page description "
+                  "(paste-ready draft)", ""]
+        areas = ", ".join(checked) if checked else (
+            "areas to confirm from the items above")
+        draft = [
+            "This game was made with the help of generative "
+            f"AI tools in the following areas: {areas}.",
+        ]
+        for category in checked:
+            if category == "Code":
+                draft.append(
+                    "- Code: AI tools assisted with writing "
+                    "code.")
+                continue
+            tools = sorted({str(e.get("tool", "")).strip()
+                            or "(tool not recorded)"
+                            for e in summary["by_category"]
+                            [category]})
+            draft.append(
+                f"- {category}: made with the help of "
+                f"{', '.join(tools)}.")
+        draft += [
+            "",
+            "All AI-assisted content was reviewed by the "
+            "developer before release.",
+        ]
+        lines += ["```text", *draft, "```", ""]
+    elif summary["uses_ai"] is False:
+        lines += [
+            "## Project page description (paste-ready draft)",
+            "",
+            "```text",
+            "No generative AI tools were used to make this "
+            "game.",
+            "```",
+            "",
+            "Keep this sentence only if it is true for the "
+            "whole project, including code and any assets "
+            "not recorded in the ledger.",
+            "",
+        ]
+    else:
+        lines += [
+            "## Project page description", "",
+            "No paste-ready text yet: confirm the Code answer "
+            "above first (`--itch-code yes/no`), then re-run "
+            "`report`.",
+            "",
+        ]
+    if summary["ai_entries"]:
+        lines += ["## Recorded AI items behind these answers", ""]
+        for e in sorted(summary["ai_entries"],
+                        key=lambda x: x["path"]):
+            note = (f" — {e['notes']}"
+                    if include_notes and e.get("notes") else "")
+            lines.append(
+                f"- `{e['path']}` (kind: {e.get('kind')}, "
+                f"{e.get('origin')}){note}")
+        lines.append("")
+    lines += _evidence_lines(ledger["entries"])
+    lines += [
+        "## Not covered by this draft",
+        "",
+        "Assets and code that are not recorded in the ledger "
+        "cannot appear here. Steam's disclosure categories "
+        "differ from itch.io's (Steam focuses on content "
+        "players consume; itch.io also asks about Code), so "
+        "answer each store from its own draft: "
+        "`STEAM_AI_DISCLOSURE.md` for Steam, this file for "
+        "itch.io. Check the current itch.io wording for "
+        "where each category belongs.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+_PLACEHOLDER_RE = re.compile(
+    r"\b(todos?|tbd|placeholder|lorem ipsum|x{3,})\b"
+    r"|<insert[^>]*>|_{4,}|미정", re.IGNORECASE)
+
+
+def _resolve_disclosure_answers(args, config: dict):
+    """Confirmed Steam disclosure answers, or None when unconfirmed.
+
+    Answers come from ``report --live-generated/--store-ai`` (yes/no)
+    plus ``--guardrails`` / ``--store-ai-details`` text, or the
+    matching config keys; the command line wins. No answers at all
+    means no final disclosure file. Partial or inconsistent answers
+    are an error (exit 2) rather than a silently incomplete final
+    file, so the worksheet checklist stays the safety net until the
+    developer has actually decided both questions.
+    """
+    def pick(cli_value, key):
+        return cli_value if cli_value is not None else config.get(key)
+
+    def yes_no(cli_value, key):
+        value = pick(cli_value, key)
+        if isinstance(value, str):
+            return value == "yes"
+        return value
+
+    def text(cli_value, key):
+        value = pick(cli_value, key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    live = yes_no(getattr(args, "live_generated", None),
+                  "live_generated")
+    store = yes_no(getattr(args, "store_ai", None), "store_ai")
+    guardrails = text(getattr(args, "guardrails", None), "guardrails")
+    details = text(getattr(args, "store_ai_details", None),
+                   "store_ai_details")
+    if live is None and store is None and guardrails is None \
+            and details is None:
+        return None
+    missing = []
+    if live is None:
+        missing.append("--live-generated yes/no")
+    if store is None:
+        missing.append("--store-ai yes/no")
+    if missing:
+        raise LedgerError(
+            "confirmed disclosure answers are incomplete; also pass "
+            + " and ".join(missing)
+            + " (or set live_generated/store_ai in "
+            + f"{CONFIG_NAME}), or pass none of them to write only "
+            "the worksheet draft")
+    if live and not guardrails:
+        raise LedgerError(
+            "--live-generated yes needs --guardrails TEXT describing "
+            "how illegal live-generated content is prevented "
+            "(or the guardrails config key)")
+    if not live and guardrails:
+        raise LedgerError(
+            "--guardrails was given but live-generated is no; "
+            "remove the guardrails text or answer "
+            "--live-generated yes")
+    if store and not details:
+        raise LedgerError(
+            "--store-ai yes needs --store-ai-details TEXT listing "
+            "what was made with which tool (or the "
+            "store_ai_details config key)")
+    if not store and details:
+        raise LedgerError(
+            "--store-ai-details was given but store-ai is no; "
+            "remove the details text or answer --store-ai yes")
+    for label, value in (("--guardrails", guardrails),
+                         ("--store-ai-details", details)):
+        if value and _PLACEHOLDER_RE.search(value):
+            raise LedgerError(
+                f"{label} still contains a placeholder "
+                f"({value!r}); write the confirmed answer instead")
+    return {"live_generated": live, "store_ai": store,
+            "guardrails": guardrails, "store_ai_details": details}
+
+
+def render_final_ai_disclosure(ledger: dict, answers: dict,
+                               generated_on=None,
+                               entry_file_counts=None,
+                               entry_kind_breakdowns=None) -> str:
+    """Confirmed Steam AI disclosure (``ai-disclosure.md``).
+
+    Unlike the worksheet draft, every checklist question is answered
+    with exactly one declaration and there are no placeholders or
+    unchosen options, so the file can be handed to a checker such as
+    steam-release-doctor's ``--ai-disclosure`` as-is. Wording avoids
+    stating a category and its negation in the same document.
+    """
+    groups = _group_ai_entries(ledger["entries"])
+    if generated_on is None:
+        generated_on = date.today()
+    lines = [
+        "# Steam AI Disclosure",
+        "",
+        f"- Generated: {generated_on.isoformat()}",
+        f"- Official source: {STEAM_CONTENT_SURVEY_URL}",
+        "",
+        "## Content created before release",
+        "",
+    ]
+    if groups:
+        lines += [
+            "Pre-generated AI content ships with the game.",
+            "",
+            *_pre_generated_draft_lines(
+                groups, entry_file_counts, entry_kind_breakdowns),
+            "",
+        ]
+    elif answers["live_generated"]:
+        # A blanket "no AI" sentence would contradict the live
+        # declaration below; answer the pre-generated category only.
+        lines += [
+            "Pre-generated: none recorded in the asset ledger. "
+            "Every shipped asset was made by people or licensed "
+            "from third parties, according to the ledger.",
+            "",
+        ]
+    else:
+        lines += [
+            "No AI-generated or AI-assisted content ships with "
+            "the game.",
+            "",
+        ]
+    lines += ["## Content generated while the game runs", ""]
+    if answers["live_generated"]:
+        lines += [
+            "The game generates content with AI while it runs "
+            "(live-generated).",
+            "",
+            f"Guardrails: {answers['guardrails']}",
+            "",
+            "These guardrails prevent illegal content from being "
+            "generated and keep live-generated content within the "
+            "same content rules as the rest of the game.",
+            "",
+        ]
+    elif groups:
+        lines += [
+            "Live-generated: none. The game does not generate "
+            "content with AI while it runs.",
+            "",
+        ]
+    else:
+        lines += [
+            "The game does not generate content with AI while "
+            "it runs.",
+            "",
+        ]
+    lines += ["## Store page and marketing materials", ""]
+    if answers["store_ai"]:
+        lines += [
+            "AI tools were used for store or marketing materials.",
+            "",
+            answers["store_ai_details"],
+            "",
+        ]
+    else:
+        # No "AI" negation here: next to a pre-generated
+        # declaration it would read as a blanket "no AI" claim.
+        lines += [
+            "The store capsule, screenshots, trailer, and store "
+            "description text were all created by the developer "
+            "by hand.",
+            "",
+        ]
     return "\n".join(lines)
 
 
@@ -2414,6 +3399,69 @@ def _md_cell(value) -> str:
     """Escape a value for a Markdown table cell."""
     return (str(value).replace("\r\n", " ").replace("\n", " ")
             .replace("\r", " ").replace("|", "\\|"))
+
+
+def _evidence_summary(entries) -> dict:
+    """Evidence / display-obligation counts for disclosure answers.
+
+    ``source_url`` and ``license_checked_on`` are the recorded
+    evidence behind a license claim; ``attribution_required`` is
+    the display obligation (True/False, None = not decided yet,
+    never guessed). Counts cover AI entries for evidence and all
+    entries for attribution, since credits ship for both.
+    """
+    ai = [e for e in entries if e.get("origin") in AI_ORIGINS]
+    return {
+        "ai_entries": len(ai),
+        "ai_with_source_url": sum(
+            1 for e in ai if str(e.get("source_url", "")).strip()),
+        "ai_with_license_checked_on": sum(
+            1 for e in ai
+            if str(e.get("license_checked_on", "")).strip()),
+        "attribution_required_paths": sorted(
+            e["path"] for e in entries
+            if e.get("attribution_required") is True),
+        "attribution_not_required": sum(
+            1 for e in entries
+            if e.get("attribution_required") is False),
+        "attribution_unknown": sum(
+            1 for e in entries
+            if e.get("attribution_required") is None),
+        "attribution_missing_credit_paths": sorted(
+            e["path"] for e in entries
+            if e.get("attribution_required") is True
+            and not str(e.get("credit", "")).strip()),
+    }
+
+
+def _evidence_lines(entries) -> list:
+    ev = _evidence_summary(entries)
+    lines = [
+        "## Evidence and attribution (from the ledger records)",
+        "",
+        f"- AI entries with a recorded source URL: "
+        f"{ev['ai_with_source_url']} of {ev['ai_entries']}",
+        f"- AI entries with a license check date "
+        f"(`license_checked_on`): "
+        f"{ev['ai_with_license_checked_on']} of {ev['ai_entries']}",
+        f"- Entries that must display attribution "
+        f"(`attribution_required`): "
+        f"{len(ev['attribution_required_paths'])}"
+        + (": " + ", ".join(
+            f"`{p}`" for p in ev["attribution_required_paths"])
+           if ev["attribution_required_paths"] else ""),
+        f"- Entries with attribution not decided yet: "
+        f"{ev['attribution_unknown']} (record yes/no per entry; "
+        f"unknown is not treated as not required)",
+    ]
+    if ev["attribution_missing_credit_paths"]:
+        lines.append(
+            "- WARNING: attribution is required but the credit "
+            "line is empty for: " + ", ".join(
+                f"`{p}`"
+                for p in ev["attribution_missing_credit_paths"]))
+    lines.append("")
+    return lines
 
 
 def render_credits(ledger: dict) -> str:
@@ -2436,6 +3484,7 @@ def render_credits(ledger: dict) -> str:
                 f"{_md_cell(e.get('license', ''))} | {_md_cell(source)} |"
             )
         lines.append("")
+    lines += _evidence_lines(entries)
     no_credit = [e["path"] for e in entries
                  if not str(e.get("credit", "")).strip()]
     lines += [f"Entries without a credit line: {len(no_credit)}", ""]
@@ -2465,6 +3514,9 @@ def render_audit(project: Path, ledger: dict, result: dict) -> str:
          "Record the license, or remove the asset."),
         ("AI entries missing tool or model", result["missing_ai_info"],
          "Record which tool and model generated the asset."),
+        ("Entries requiring attribution but with no credit line",
+         result.get("attribution_missing_credit", []),
+         "Record the credit line that must be displayed."),
         ("Entries pointing at missing files", result["dangling_entries"],
          "Fix the path, or remove the stale entry."),
         ("Duplicate entries (same path recorded more than once)",
@@ -2487,12 +3539,17 @@ body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
        margin: 2rem auto; max-width: 72rem; padding: 0 1rem;
        line-height: 1.5; background: #ffffff; color: #1a1a1a; }
 h1 { font-size: 1.6rem; } h2 { margin-top: 2rem; font-size: 1.25rem; }
-table { border-collapse: collapse; width: 100%; margin: 1rem 0;
+.table-wrap { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%;
         font-size: 0.9rem; }
+/* The entries table has ten columns; below this width it scrolls
+   sideways inside .table-wrap instead of crushing short columns
+   (kind, model, human_edited) into mid-word breaks. */
+table.entries { min-width: 68rem; table-layout: fixed; }
 th, td { border: 1px solid #c9c9c9; padding: 0.35rem 0.5rem;
          text-align: left; vertical-align: top;
-         overflow-wrap: anywhere; }
-th { background: #f0f0f0; }
+         overflow-wrap: break-word; }
+th { background: #f0f0f0; white-space: nowrap; }
 code { font-family: ui-monospace, Consolas, monospace; }
 .disclaimer { border-left: 4px solid #b58900; padding: 0.5rem 1rem;
               background: #fff8e1; }
@@ -2527,11 +3584,16 @@ def _source_cell(value) -> str:
 
 
 def render_html_report(project: Path, ledger: dict, result: dict,
-                       generated_on=None, include_notes=True) -> str:
+                       generated_on=None, include_notes=True,
+                       itch_code=None) -> str:
     """One self-contained HTML file: audit, entries, AI summary.
 
     Inline CSS only, no scripts and no external resources, so the file
     can be shared or archived as-is. Every ledger value is escaped.
+    ``itch_code`` is the confirmed itch.io Code answer (True, False,
+    or None); the itch.io summary below carries it the same way the
+    Markdown and JSON reports do, so ``--itch-code`` is never
+    silently dropped by ``--format html``.
     """
     if generated_on is None:
         generated_on = date.today()
@@ -2603,7 +3665,8 @@ def render_html_report(project: Path, ledger: dict, result: dict,
             "with the game, grouped by kind and tool. Use the Markdown "
             "report (<code>report</code> without <code>--format "
             "html</code>) for the paste-ready disclosure draft.</p>",
-            "<table><thead><tr><th>Kind</th><th>Tool</th><th>Model(s)</th>"
+            '<div class="table-wrap"><table><thead><tr><th>Kind</th>'
+            "<th>Tool</th><th>Model(s)</th>"
             "<th>Items</th><th>Files</th><th>AI-generated</th>"
             "<th>AI-assisted</th>"
             "<th>Human-edited</th></tr></thead><tbody>",
@@ -2634,12 +3697,60 @@ def render_html_report(project: Path, ledger: dict, result: dict,
                 f"<td>{len(items) if file_count is None else file_count}</td>"
                 f"<td>{generated}</td>"
                 f"<td>{assisted}</td><td>{edited}</td></tr>")
-        parts.append("</tbody></table>")
+        parts.append("</tbody></table></div>")
     parts.append(
         "<p>Confirm before submitting: whether AI tools were used for "
         "store-page or marketing materials, and whether the game "
         "generates content with AI while it runs (live-generated) and, "
         "if so, what guardrails prevent illegal content.</p>")
+
+    # itch.io summary: same answers as ITCH_AI_DISCLOSURE.md / the
+    # JSON itch_disclosure object. A null category is "confirm",
+    # never a guessed no (unanswered Code, or manual-category
+    # items that may still belong to that area).
+    itch = _itch_summary(entries,
+                         result.get("entry_kind_breakdowns"),
+                         itch_code)
+    uses = {True: "yes", False: "no"}.get(
+        itch["uses_ai"], "confirm before submitting")
+    parts.append("<h2>itch.io AI disclosure summary</h2>")
+    parts.append(
+        f"<p>Generative AI was used: <strong>{uses}</strong> "
+        + ("(from the ledger records)" if itch["ai_entries"]
+           else "(from the confirmed code answer)"
+           if itch["itch_code"] is not None
+           else "(no AI entries recorded, code unanswered)")
+        + ". See the Markdown report for the full "
+        "<code>ITCH_AI_DISCLOSURE.md</code> draft; check the "
+        "current "
+        f'<a href="{ITCH_DISCLOSURE_URL}" '
+        'rel="noopener noreferrer">itch.io generative AI '
+        "disclosure requirements</a> before submitting.</p>")
+    parts.append("<ul>")
+    for category in ITCH_CATEGORIES:
+        value = itch["categories"][category]
+        label = {True: "yes", False: "no"}.get(
+            value, "confirm (not decided yet)")
+        parts.append(f"<li>{_esc(category)}: {_esc(label)}</li>")
+    parts.append("</ul>")
+    if itch["itch_code"] is None:
+        parts.append(
+            "<p>Code is not recorded in the ledger: answer with "
+            "<code>--itch-code yes/no</code> (or the "
+            "<code>itch_code</code> config key). Until then the "
+            "Markdown draft withholds its paste-ready block, "
+            "because the area list would be incomplete.</p>")
+    if itch["unmapped"]:
+        parts.append(
+            "<p>Recorded AI items needing a manual itch.io "
+            "category (their areas above stay &quot;confirm&quot; "
+            "where undecided, and the Markdown draft withholds "
+            "its paste-ready block until they are assigned):</p>"
+            "<ul>")
+        parts += [f"<li><code>{_esc(e['path'])}</code> "
+                  f"(kind: {_esc(e.get('kind'))})</li>"
+                  for e in itch["unmapped"]]
+        parts.append("</ul>")
 
     # Full entry list.
     parts.append(f"<h2>Ledger entries: {len(entries)}</h2>")
@@ -2649,7 +3760,21 @@ def render_html_report(project: Path, ledger: dict, result: dict,
         fields = [f for f in ENTRY_FIELDS
                   if include_notes or f != "notes"]
         header = "".join(f"<th>{_esc(field)}</th>" for field in fields)
-        parts.append(f"<table><thead><tr>{header}</tr></thead><tbody>")
+        # Fixed layout with per-field shares keeps short columns
+        # (kind, model, human_edited) at header width or wider and
+        # stops long notes/URLs from pushing columns off-screen.
+        widths = {"path": 15, "kind": 7, "origin": 8, "tool": 9,
+                  "model": 6, "license": 11, "credit": 10,
+                  "source_url": 11, "license_checked_on": 10,
+                  "attribution_required": 10,
+                  "human_edited": 10, "notes": 13}
+        total_width = sum(widths[f] for f in fields)
+        cols = "".join(
+            f'<col style="width:{widths[f] * 100 / total_width:.1f}%">'
+            for f in fields)
+        parts.append('<div class="table-wrap"><table class="entries">'
+                     f"<colgroup>{cols}</colgroup>"
+                     f"<thead><tr>{header}</tr></thead><tbody>")
         for e in entries:
             cells = []
             for field in fields:
@@ -2658,12 +3783,18 @@ def render_html_report(project: Path, ledger: dict, result: dict,
                 elif field == "human_edited":
                     cells.append(
                         f"<td>{'yes' if e.get(field) else 'no'}</td>")
+                elif field == "attribution_required":
+                    value = e.get(field)
+                    cells.append(
+                        "<td>" + ("yes" if value is True else
+                                  "no" if value is False else
+                                  "unknown") + "</td>")
                 elif field == "path":
                     cells.append(f"<td><code>{_esc(e.get(field))}</code></td>")
                 else:
                     cells.append(f"<td>{_esc(e.get(field))}</td>")
             parts.append("<tr>" + "".join(cells) + "</tr>")
-        parts.append("</tbody></table>")
+        parts.append("</tbody></table></div>")
     parts += ["</body>", "</html>", ""]
     return "\n".join(parts)
 
@@ -2677,12 +3808,30 @@ JSON_REPORT_SCHEMA_VERSION = 1
 
 def build_json_report(project: Path, ledger: dict, result: dict,
                       stats: dict = None, generated_on=None,
-                      include_notes=True) -> dict:
+                      include_notes=True, answers: dict = None,
+                      itch_code=None) -> dict:
     """Machine-readable report: audit, statistics, AI summary, entries.
 
     One dict with a stable shape for scripts and CI dashboards.
     ``stats`` may be passed in to avoid re-walking the project; when
-    omitted it is computed here.
+    omitted it is computed here. ``answers`` is the confirmed Steam
+    disclosure answers dict from ``_resolve_disclosure_answers`` (or
+    None when unconfirmed); it is carried in ``ai_disclosure`` as
+    ``live_generated`` / ``store_ai`` / ``guardrails`` /
+    ``store_ai_details`` (null when unconfirmed) so a checker such as
+    steam-release-doctor can read the confirmed answers from JSON.
+    Adding these fields keeps ``schema_version`` at 1 (see the note
+    on ``JSON_REPORT_SCHEMA_VERSION``); when both answers are
+    confirmed, ``confirm_before_submitting`` is empty.
+    ``itch_code`` is the confirmed itch.io Code answer (True,
+    False, or None); the derived itch.io answers are carried in
+    ``itch_disclosure`` the same additive way. In
+    ``itch_disclosure.categories`` a value is ``true`` when a
+    recorded AI entry (or a yes code answer) falls in that area,
+    ``false`` only when the area is decided empty, and ``null``
+    when it is not decided yet: unanswered Code, or an asset area
+    with no mapped entry while ``unmapped_paths`` is non-empty
+    (a manually classified item may still belong there).
     """
     if generated_on is None:
         generated_on = date.today()
@@ -2715,6 +3864,8 @@ def build_json_report(project: Path, ledger: dict, result: dict,
                                 if e.get("human_edited")),
             "paths": sorted(e["path"] for e in items),
         })
+    itch = _itch_summary(
+        entries, result.get("entry_kind_breakdowns"), itch_code)
     return {
         "schema_version": JSON_REPORT_SCHEMA_VERSION,
         "tool": {"name": "godot-asset-ledger", "version": VERSION},
@@ -2737,6 +3888,8 @@ def build_json_report(project: Path, ledger: dict, result: dict,
             "license_warnings": [dict(w)
                                  for w in result["license_warnings"]],
             "missing_ai_info": list(result["missing_ai_info"]),
+            "attribution_missing_credit": list(
+                result.get("attribution_missing_credit", [])),
             "dangling_entries": list(result["dangling_entries"]),
             "duplicate_entries": list(result["duplicate_entries"]),
         },
@@ -2745,17 +3898,41 @@ def build_json_report(project: Path, ledger: dict, result: dict,
             "has_ai_content": bool(groups),
             "total_ai_entries": sum(g["items"] for g in groups),
             "groups": groups,
+            "live_generated": (answers["live_generated"]
+                               if answers else None),
+            "store_ai": answers["store_ai"] if answers else None,
+            "guardrails": answers["guardrails"] if answers else None,
+            "store_ai_details": (answers["store_ai_details"]
+                                 if answers else None),
+            "evidence": _evidence_summary(entries),
             "steam_content_survey_url": STEAM_CONTENT_SURVEY_URL,
-            "confirm_before_submitting": [
+            "confirm_before_submitting": ([] if answers else [
                 "whether AI tools were used for store-page or "
                 "marketing materials",
                 "whether the game generates content with AI while it "
                 "runs (live-generated) and, if so, what guardrails "
                 "prevent illegal content",
-            ],
+            ]),
+        },
+        "itch_disclosure": {
+            "uses_ai": itch["uses_ai"],
+            "categories": {
+                "graphics": itch["categories"]["Graphics"],
+                "sound": itch["categories"]["Sound"],
+                "text_and_dialog":
+                    itch["categories"]["Text & Dialog"],
+                "code": itch["categories"]["Code"],
+            },
+            "ai_entries": len(itch["ai_entries"]),
+            "unmapped_paths": sorted(
+                e["path"] for e in itch["unmapped"]),
+            "evidence": _evidence_summary(entries),
+            "official_source_url": ITCH_DISCLOSURE_URL,
         },
         "entries": [
             {field: (bool(e.get(field)) if field == "human_edited"
+                     else e.get(field) if field
+                     == "attribution_required"
                      else e.get(field, ""))
              for field in ENTRY_FIELDS
              if include_notes or field != "notes"}
@@ -2766,11 +3943,13 @@ def build_json_report(project: Path, ledger: dict, result: dict,
 
 def render_json_report(project: Path, ledger: dict, result: dict,
                        stats: dict = None, generated_on=None,
-                       include_notes=True) -> str:
+                       include_notes=True, answers: dict = None,
+                       itch_code=None) -> str:
     return json.dumps(
         build_json_report(project, ledger, result, stats=stats,
                           generated_on=generated_on,
-                          include_notes=include_notes),
+                          include_notes=include_notes, answers=answers,
+                          itch_code=itch_code),
         ensure_ascii=False, indent=2) + "\n"
 
 
@@ -2779,6 +3958,8 @@ def cmd_report(args) -> int:
     config = load_config(project)
     fmt = getattr(args, "format", None) or config["report_format"] \
         or "md"
+    answers = _resolve_disclosure_answers(args, config)
+    itch_code = _resolve_itch_code(args, config)
     excludes = _configured_excludes(config, args.exclude)
     ledger = load_ledger(ledger_path(project, args.ledger))
     result = audit(project, ledger, excludes)
@@ -2796,14 +3977,17 @@ def cmd_report(args) -> int:
     if fmt == "html":
         outputs = {
             HTML_REPORT_NAME: render_html_report(
-                project, ledger, result, include_notes=include_notes),
+                project, ledger, result, include_notes=include_notes,
+                itch_code=itch_code),
         }
     elif fmt == "json":
         outputs = {
             JSON_REPORT_NAME: render_json_report(
                 project, ledger, result,
-                stats=compute_stats(project, ledger, excludes),
-                include_notes=include_notes),
+                stats=compute_stats(project, ledger, excludes,
+                                    audit_result=result),
+                include_notes=include_notes, answers=answers,
+                itch_code=itch_code),
         }
     else:
         outputs = {
@@ -2813,9 +3997,21 @@ def cmd_report(args) -> int:
                 entry_kind_breakdowns=result.get(
                     "entry_kind_breakdowns"),
                 include_notes=include_notes),
+            ITCH_DISCLOSURE_NAME: render_itch_disclosure(
+                ledger,
+                entry_kind_breakdowns=result.get(
+                    "entry_kind_breakdowns"),
+                include_notes=include_notes,
+                itch_code=itch_code),
             "CREDITS.md": render_credits(ledger),
             "AUDIT.md": render_audit(project, ledger, result),
         }
+    if answers is not None:
+        outputs[FINAL_DISCLOSURE_NAME] = render_final_ai_disclosure(
+            ledger, answers,
+            entry_file_counts=result.get("entry_file_counts"),
+            entry_kind_breakdowns=result.get(
+                "entry_kind_breakdowns"))
     # Refuse before writing anything if any output is a symlink, so a
     # planted link cannot redirect one report outside the project
     # while the others are written normally.
@@ -2825,6 +4021,10 @@ def cmd_report(args) -> int:
                 f"refusing to write through a symlink: {out_dir / name} "
                 f"(remove the link or choose a different output path)"
             )
+    # Encode every output before writing any, so one unencodable
+    # report cannot leave a half-written set behind.
+    for name, text in outputs.items():
+        _encode_text(out_dir / name, text)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         for name, text in outputs.items():
@@ -2853,8 +4053,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="godot-asset-ledger",
         description="Track where every Godot game asset came from; audit "
-                    "the ledger and generate a Steam AI-disclosure draft, "
-                    "credits, and an audit report. Defaults for exclude "
+                    "the ledger and generate Steam and itch.io "
+                    "AI-disclosure drafts, credits, and an audit "
+                    "report. Defaults for exclude "
                     "patterns, scan strict-license, and report format can "
                     f"be set in <project>/{CONFIG_NAME}; command-line "
                     "options take precedence.",
@@ -2919,6 +4120,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--license", default="", help="license name")
     p_add.add_argument("--credit", default="", help="credit line")
     p_add.add_argument("--source-url", default="", help="where it came from")
+    p_add.add_argument("--license-checked-on", default="",
+                       metavar="YYYY-MM-DD",
+                       help="date the license/source was checked "
+                            "(evidence for the disclosure)")
+    p_add.add_argument("--attribution-required",
+                       choices=("yes", "no", "unknown"),
+                       default="unknown",
+                       help="whether attribution must be displayed "
+                            "for this asset (default: unknown, not "
+                            "decided)")
     p_add.add_argument("--human-edited", action="store_true",
                        help="a human edited the asset after generation")
     p_add.add_argument("--notes", default="", help="free-form notes")
@@ -2988,8 +4199,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.set_defaults(func=cmd_scan)
 
     p_report = sub.add_parser(
-        "report", help="generate STEAM_AI_DISCLOSURE.md, CREDITS.md, "
-                       "AUDIT.md (files are written even when the audit "
+        "report", help="generate STEAM_AI_DISCLOSURE.md, "
+                       "ITCH_AI_DISCLOSURE.md, CREDITS.md, AUDIT.md "
+                       "(files are written even when the audit "
                        "fails; exit 1 if problems are found)")
     common(p_report)
     p_report.add_argument("--out", default=None,
@@ -3003,7 +4215,8 @@ def build_parser() -> argparse.ArgumentParser:
                           default=None,
                           help="md (default, or the config file's "
                                "report_format): STEAM_AI_DISCLOSURE.md, "
-                               "CREDITS.md, AUDIT.md; html: one "
+                               "ITCH_AI_DISCLOSURE.md, CREDITS.md, "
+                               "AUDIT.md; html: one "
                                "self-contained ASSET_LEDGER_REPORT.html "
                                "with the audit, entry list, and AI "
                                "disclosure summary; json: one "
@@ -3016,6 +4229,39 @@ def build_parser() -> argparse.ArgumentParser:
                                "shared reports); without it, notes "
                                "containing TODO/확인 필요 markers "
                                "print a warning to stderr")
+    p_report.add_argument(
+        "--live-generated", choices=("yes", "no"), default=None,
+        help="confirmed answer: does the game generate content "
+             "with AI while it runs? With --store-ai also answered "
+             "(here or via the live_generated/store_ai config "
+             f"keys), report also writes {FINAL_DISCLOSURE_NAME}, "
+             "the confirmed disclosure with no checklist "
+             "placeholders; without both answers only the "
+             "worksheet draft is written")
+    p_report.add_argument(
+        "--store-ai", choices=("yes", "no"), default=None,
+        help="confirmed answer: were AI tools used for the store "
+             "capsule, screenshots, trailer, or store description "
+             "text? See --live-generated")
+    p_report.add_argument(
+        "--guardrails", default=None, metavar="TEXT",
+        help="required with --live-generated yes: how illegal "
+             "live-generated content is prevented (or the "
+             "guardrails config key)")
+    p_report.add_argument(
+        "--itch-code", choices=("yes", "no"), default=None,
+        help="confirmed answer for the itch.io disclosure: did "
+             "AI tools help write the code? Code is not recorded "
+             "in the ledger, so ITCH_AI_DISCLOSURE.md (and the "
+             "JSON report's itch_disclosure) cannot derive it; "
+             "without this answer (or the itch_code config key) "
+             "the Code area stays a confirm item. Independent "
+             "of the Steam --live-generated/--store-ai answers")
+    p_report.add_argument(
+        "--store-ai-details", default=None, metavar="TEXT",
+        help="required with --store-ai yes: what store/marketing "
+             "material was made with which tool (or the "
+             "store_ai_details config key)")
     p_report.set_defaults(func=cmd_report)
 
     p_merge = sub.add_parser(
@@ -3104,6 +4350,15 @@ def build_parser() -> argparse.ArgumentParser:
                           help="credit line ('' clears)")
     p_update.add_argument("--source-url", default=None,
                           help="where it came from ('' clears)")
+    p_update.add_argument("--license-checked-on", default=None,
+                          metavar="YYYY-MM-DD",
+                          help="date the license/source was checked "
+                               "('' clears)")
+    p_update.add_argument("--attribution-required",
+                          choices=("yes", "no", "unknown"),
+                          default=None,
+                          help="whether attribution must be "
+                               "displayed (unknown = not decided)")
     p_update.add_argument("--human-edited",
                           action=argparse.BooleanOptionalAction,
                           default=None,
@@ -3164,6 +4419,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--ai", action="store_true",
                         help="only AI entries (ai-generated or "
                              "ai-assisted)")
+    p_list.add_argument("--missing-credit", action="store_true",
+                        help="only entries with an empty credit line")
+    p_list.add_argument("--attribution-required",
+                        choices=("yes", "no", "unknown"),
+                        default=None,
+                        help="only entries whose attribution "
+                             "obligation is yes, no, or unknown "
+                             "(not decided yet)")
+    p_list.add_argument("--missing-license-checked-on",
+                        action="store_true",
+                        help="only entries with no recorded "
+                             "license check date")
     p_list.add_argument("--json", action="store_true",
                         help="print {count, total, entries} as JSON")
     p_list.set_defaults(func=cmd_list)

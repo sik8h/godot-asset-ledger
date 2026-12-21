@@ -1,13 +1,13 @@
 # godot-asset-ledger
 
-[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh.md) · [Español](README.es.md)
+[English](https://github.com/sik8h/godot-asset-ledger/blob/main/README.md) · [한국어](https://github.com/sik8h/godot-asset-ledger/blob/main/README.ko.md) · [日本語](https://github.com/sik8h/godot-asset-ledger/blob/main/README.ja.md) · [简体中文](https://github.com/sik8h/godot-asset-ledger/blob/main/README.zh.md) · [Español](https://github.com/sik8h/godot-asset-ledger/blob/main/README.es.md)
 
 Registra de dónde vino cada recurso de tu juego en Godot y convierte
-ese registro en un borrador de divulgación de IA para Steam, una lista
+ese registro en borradores de divulgación de IA para Steam e itch.io, una lista
 de créditos y un informe de auditoría.
 
-Steam pide a cada juego que se publica que declare qué contenido
-generado por IA incluye. Responder de memoria en el momento de enviar
+Steam e itch.io piden a cada juego que se publica que declare, con
+categorías distintas, qué contenido generado por IA incluye. Responder de memoria en el momento de enviar
 es como las divulgaciones salen mal. Esta herramienta mantiene un
 registro JSON simple (`asset-ledger.json`) dentro de tu proyecto: para
 cada recurso (o grupo de recursos con un glob) anotas qué es, si lo
@@ -46,7 +46,7 @@ python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
 #    problemas, así que encaja directamente en CI.
 python /path/to/asset_ledger.py scan .
 
-# 4. Generar STEAM_AI_DISCLOSURE.md, CREDITS.md y AUDIT.md.
+# 4. Generar STEAM_AI_DISCLOSURE.md, ITCH_AI_DISCLOSURE.md, CREDITS.md y AUDIT.md.
 #    Los archivos se escriben aunque la auditoría falle, pero en ese
 #    caso el código de salida es 1 (0 si la auditoría pasa).
 python /path/to/asset_ledger.py report .
@@ -69,19 +69,21 @@ python ../asset_ledger.py report .
 | `init [project]` | Crea un `asset-ledger.json` vacío (`--force` para sobrescribir). `--scan` lo prellena desde los archivos de recursos del proyecto, agrupados por carpeta como entradas glob (origen `third-party`, licencia en blanco, notas TODO por revisar); `--exclude PATRÓN` como en `scan`. |
 | `add <archivo\|carpeta\|glob>...` | Registra recursos. Una carpeta añade todos los archivos de recursos que contiene; `--as-glob` la registra como una sola entrada `carpeta/**`. Los duplicados se omiten. `--from-csv ARCHIVO` importa filas de un CSV escrito por `export-csv` (las celdas vacías se completan con las demás opciones de `add`). `--from-attribution ARCHIVO` importa registros desde una tabla Markdown existente, como un `ATTRIBUTION.md` (`File|Source|Author|License` y variantes habituales); los duplicados se omiten y las filas que no se pueden interpretar se informan por número de línea, con código de salida 1. |
 | `export-csv [project]` | Exporta el registro a CSV para editarlo en una hoja de cálculo (`--out ARCHIVO`, por defecto `asset-ledger.csv`; `-` para la salida estándar). Se reimporta con `add --from-csv`. |
-| `scan [project]` | Audita el proyecto contra el registro. Código de salida 1 si encuentra problemas. `--json` para salida legible por máquina, `--exclude PATRÓN` (repetible) para exclusiones extra. `--format github` imprime anotaciones `::error` de GitHub Actions (una por problema) para CI. Las licencias cercanas a un identificador SPDX conocido pero no exactas (p. ej. `MIT License`, `CC BY`) generan un aviso con la grafía sugerida; `--strict-license` cuenta esos avisos como problemas (código de salida 1). `--write-baseline ARCHIVO` registra los problemas actuales como conocidos en JSON y termina con código de salida 0; después, `--baseline ARCHIVO` informa de los problemas conocidos sin hacer fallar la auditoría, solo falla con problemas nuevos (código de salida 1) e informa de los problemas desaparecidos como resueltos. Las entradas glob que coinciden con archivos pero ningún archivo de recurso producen una advertencia (nunca un fallo; `empty_entries` en `--json`, `::warning` en formato GitHub, registrado en las líneas base). El encabezado muestra solo el nombre de la carpeta del proyecto; `--show-path` muestra la ruta completa y `--no-show-path` anula la configuración. |
-| `report [project]` | Escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` (`--out DIR` para elegir dónde). Los archivos se escriben aunque la auditoría falle; código de salida 1 si hay problemas, 0 si pasa. Con `--format html` escribe un único archivo autocontenido `ASSET_LEDGER_REPORT.html` (auditoría, lista de entradas y resumen de divulgación de IA; sin recursos externos) en lugar de los tres archivos Markdown. Con `--format json` escribe un único archivo `ASSET_LEDGER_REPORT.json` (auditoría con versión de esquema, estadísticas, resumen de divulgación de IA y lista de entradas) para scripts y CI, en lugar de los tres archivos Markdown. `--no-notes` omite las notas del registro en todos los formatos; sin él, las notas con marcas TODO imprimen una advertencia en stderr. Las entradas glob muestran cuántos archivos reales cubren, y las entradas `kind: mixed` muestran una distribución estimada por tipo según la extensión. |
+| `scan [project]` | Audita el proyecto contra el registro. Código de salida 1 si encuentra problemas. `--json` para salida legible por máquina, `--exclude PATRÓN` (repetible) para exclusiones extra. `--format github` imprime anotaciones `::error` de GitHub Actions (una por problema) para CI. Las licencias cercanas a uno de los 109 identificadores SPDX reconocidos (más 19 identificadores de excepción `WITH`) pero no exactas (p. ej. `MIT License`, `CC BY`, `GPL-3.0`) generan un aviso con la grafía sugerida; `--strict-license` cuenta esos avisos como problemas (código de salida 1). `--write-baseline ARCHIVO` registra los problemas actuales como conocidos en JSON y termina con código de salida 0; después, `--baseline ARCHIVO` informa de los problemas conocidos sin hacer fallar la auditoría, solo falla con problemas nuevos (código de salida 1) e informa de los problemas desaparecidos como resueltos. Las entradas glob que coinciden con archivos pero no con ningún archivo de recurso producen una advertencia (nunca un fallo; `empty_entries` en `--json`, `::warning` en formato GitHub, registrado en las líneas base). El encabezado muestra solo el nombre de la carpeta del proyecto; `--show-path` muestra la ruta completa y `--no-show-path` anula la configuración. |
+| `report [project]` | Escribe `STEAM_AI_DISCLOSURE.md`, `ITCH_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` (`--out DIR` para elegir dónde). Los archivos se escriben aunque la auditoría falle; código de salida 1 si hay problemas, 0 si pasa. Con `--format html` escribe un único archivo autocontenido `ASSET_LEDGER_REPORT.html` (auditoría, lista de entradas y resumen de divulgación de IA; sin recursos externos) en lugar de los cuatro archivos Markdown. Con `--format json` escribe un único archivo `ASSET_LEDGER_REPORT.json` (auditoría con versión de esquema, estadísticas, resumen de divulgación de IA y lista de entradas) para scripts y CI, en lugar de los cuatro archivos Markdown. `--no-notes` omite las notas del registro en todos los formatos; sin él, las notas con marcas TODO imprimen una advertencia en stderr. Las entradas glob muestran cuántos archivos reales cubren, y las entradas `kind: mixed` muestran una distribución estimada por tipo según la extensión. Con ambas respuestas confirmadas, `--live-generated yes|no` y `--store-ai yes|no` (además de `--guardrails TEXT` si la generación en vivo es `yes` y `--store-ai-details TEXT` si la IA de la tienda es `yes`), también escribe la versión confirmada `ai-disclosure.md`, sin marcadores de lista de comprobación; sin ambas respuestas, solo escribe el borrador de trabajo. En `--format json`, `ai_disclosure` también incluye los campos de respuestas confirmadas `live_generated`, `store_ai`, `guardrails` y `store_ai_details` (`null` cuando no están confirmadas). `ITCH_AI_DISCLOSURE.md` asigna las entradas de IA registradas a las áreas Graphics / Sound / Text & Dialog de itch.io (font/other y las entradas mixed sin distribución conocida se listan como pendientes de categoría manual, nunca se adivinan). Code no se registra en el registro: respóndelo con `--itch-code yes|no` (o la clave de configuración `itch_code`); sin respuesta queda como elemento de confirmación. El informe JSON lleva las mismas respuestas en `itch_disclosure`. El bloque listo para pegar se retiene hasta responder Code y asignar cada elemento de categoría manual, para no afirmar antes de tiempo una lista completa de áreas; mientras `unmapped_paths` no esté vacío, las categorías de recursos sin decidir son `null`, no `false`. `--format html` lleva el mismo resumen de itch.io, incluida la respuesta de `--itch-code`. |
 | `merge OTRO_REGISTRO` | Fusiona otro registro en el de este proyecto: las rutas nuevas se añaden, las entradas idénticas se omiten y los conflictos de la misma ruta se informan conservando la entrada existente (código de salida 1 si hay algún conflicto). `--dry-run` informa sin escribir; `--json` para salida legible por máquina. |
 | `diff OTRO_REGISTRO` | Compara otro registro con el de este proyecto sin escribir: entradas solo en el otro, solo en este y cambios campo a campo. Código de salida 0 si son idénticos, 1 si difieren; `--json` para salida legible por máquina. |
 | `remove <ruta>...` | Elimina entradas registradas por ruta o glob (coincidencia exacta o, en su defecto, sin distinguir mayúsculas). Las rutas que no están en el registro generan un aviso (código de salida 1), pero las registradas se eliminan igualmente. `--dry-run` informa sin escribir. |
 | `update <ruta>` | Cambia campos de una entrada registrada: `--new-path`, `--kind`, `--origin`, `--tool`, `--model`, `--license`, `--credit`, `--source-url`, `--human-edited`/`--no-human-edited`, `--notes`. Solo cambian las opciones indicadas; una cadena vacía (`''`) limpia un campo de texto. `--dry-run` informa sin escribir. |
-| `list [project]` | Lista las entradas registradas en una tabla, con el recuento mostrado/total. Los filtros se combinan: `--origin`, `--kind`, `--tool TEXTO` y `--license TEXTO` (subcadena sin distinción de mayúsculas), `--missing-license`, `--ai` (solo orígenes de IA). `--json` imprime `{count, total, entries}`. |
+| `list [project]` | Lista las entradas registradas en una tabla, con el recuento mostrado/total. Los filtros se combinan: `--origin`, `--kind`, `--tool TEXTO` y `--license TEXTO` (subcadena sin distinción de mayúsculas), `--missing-license`, `--ai` (solo orígenes de IA) y los filtros de evidencia `--missing-credit` (credit vacío), `--attribution-required yes|no|unknown` (`unknown` = sin decidir) y `--missing-license-checked-on` (sin fecha de comprobación de licencia registrada). `--json` imprime `{count, total, entries}`. |
 | `stats [project]` | Muestra estadísticas del registro: número de entradas, distribución por origen/tipo/herramienta/licencia, proporción de IA, proporción editada por humanos y cobertura de archivos. Solo informativo (código 0 aunque la cobertura sea incompleta); `--json` para salida legible por máquina, `--exclude PATRÓN` como en `scan`. Las proporciones se muestran por entradas y por archivos (`by_file`, `ai_files`, `ai_file_share` en `--json`), y la distribución por tipo también tiene versión por archivos (`by_kind_files`) que divide las entradas `mixed` por tipo estimado. |
 | `completion bash\|zsh\|powershell` | Imprime un script de autocompletado para el shell elegido (comandos, opciones y valores). Las instrucciones de instalación están en el comentario inicial del script. |
 
 `--help` funciona en cada comando; `--version` muestra la versión.
 
-Los valores predeterminados opcionales pueden ir en `asset-ledger.config.json`, en la raíz del proyecto: `exclude` (lista de nombres de directorio/globs), `strict_license` (`true`/`false`, predeterminado de `scan`) y `report_format` (`md`, `html` o `json`, predeterminado de `report`). Las opciones de línea de comandos tienen prioridad, excepto `--exclude`, que se añade a la lista de la configuración. Las claves desconocidas o los tipos incorrectos son un error (código 2), no se ignoran en silencio. `show_path` (`true`/`false`) define si los encabezados de `scan`/`stats` muestran la ruta completa del proyecto en lugar de solo el nombre de la carpeta.
+Los valores predeterminados opcionales pueden ir en `asset-ledger.config.json`, en la raíz del proyecto: `exclude` (lista de nombres de directorio/globs), `strict_license` (`true`/`false`, predeterminado de `scan`) y `report_format` (`md`, `html` o `json`, predeterminado de `report`). Las opciones de línea de comandos tienen prioridad, excepto `--exclude`, que se añade a la lista de la configuración. Las claves desconocidas o los tipos incorrectos son un error (código 2), no se ignoran en silencio. `show_path` (`true`/`false`) define si los encabezados de `scan`/`stats` muestran la ruta completa del proyecto en lugar de solo el nombre de la carpeta. `live_generated`/`store_ai` (`true`/`false`) y `guardrails`/`store_ai_details` (cadenas) proporcionan las respuestas confirmadas de divulgación de Steam, e `itch_code` (`true`/`false`) la respuesta confirmada de Code de itch.io; las opciones de línea de comandos tienen prioridad.
+
+Todas las escrituras de archivos son atómicas y un registro mal formado se rechaza antes de escribir nada, así que un comando que falla nunca trunca tu registro existente.
 
 Los archivos de recursos se detectan por extensión: `png jpg jpeg webp
 svg tga bmp hdr exr` (textura), `glb gltf obj fbx stl dae` (modelo),
@@ -168,7 +170,7 @@ assets/textures/hero.png    texture  ai-generated  ExampleGen    v1     Commerci
 3 entries of 6 entries shown
 ```
 
-`report` escribe `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md`; el bloque listo para pegar del borrador de divulgación dice:
+`report` escribe `STEAM_AI_DISCLOSURE.md`, `ITCH_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md`; el bloque listo para pegar del borrador de divulgación dice:
 
 ```text
 This game contains content created with the help of AI tools that ships with the game and is consumed by players, in the following areas:
@@ -217,6 +219,13 @@ versiones junto al proyecto:
 - `tool` / `model` — obligatorios según `scan` para orígenes de IA.
 - `license` — obligatoria según `scan` para cada registro.
 - `credit`, `source_url`, `human_edited`, `notes` — según corresponda.
+- `license_checked_on` / `attribution_required` — campos de evidencia
+  opcionales: la fecha (`YYYY-MM-DD`) en que comprobaste la licencia por
+  última vez (vacío = sin registrar) y si hay que mostrar el crédito
+  (`true`/`false`, `null` = sin decidir). Si el crédito es obligatorio pero
+  `credit` está vacío, `scan` lo reporta como problema. Se registran con
+  `--license-checked-on` y `--attribution-required yes/no/unknown` en
+  `add`/`update`, o con las columnas CSV del mismo nombre.
 
 ## Qué cubre el borrador de divulgación
 
@@ -228,6 +237,8 @@ en vivo te pide confirmar si el juego genera contenido con IA mientras
 se ejecuta y, si es así, describir las medidas que impiden contenido
 ilegal.
 
+Cuando ambas respuestas están confirmadas, `ai-disclosure.md` es la divulgación final para revisar y enviar; también puede pasarse tal cual a [steam-release-doctor](https://github.com/sik8h/steam-release-doctor) con `--ai-disclosure` para una comprobación previa al lanzamiento.
+
 Las reglas de Steam cambian. Consulta siempre la documentación
 vigente de la encuesta de contenido de Steamworks antes de enviar y
 edita el borrador tú mismo. Esta herramienta no es asesoramiento legal.
@@ -235,8 +246,8 @@ edita el borrador tú mismo. Esta herramienta no es asesoramiento legal.
 ## Complemento del editor de Godot (prototipo)
 
 Un envoltorio opcional para el editor vive en
-[`addons/godot_asset_ledger/`](addons/godot_asset_ledger/). Añade un
-panel inferior **Asset Ledger** con controles **Add**, **Scan**, **Report**, **HTML Report** y **Stats**, y
+[`addons/godot_asset_ledger/`](https://github.com/sik8h/godot-asset-ledger/tree/main/addons/godot_asset_ledger). Añade un
+panel inferior **Asset Ledger** con controles **Add**, **Scan**, **Report**, **HTML Report**, **Stats** y **List**, y
 muestra la salida y el código de salida de la CLI en el panel. La
 herramienta de línea de comandos anterior sigue siendo la interfaz
 principal; el complemento solo la llama.
@@ -261,14 +272,15 @@ Para probarlo en un proyecto de Godot 4:
    escribe una **License** y haz clic en **Add** (o pulsa Enter en el
    campo Path o License). El resultado aparece en la salida del panel.
 6. Haz clic en **Scan** para auditar el proyecto, o en **Report** para
-   generar `STEAM_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` en la
+   generar `STEAM_AI_DISCLOSURE.md`, `ITCH_AI_DISCLOSURE.md`, `CREDITS.md` y `AUDIT.md` en la
    raíz del proyecto. **HTML Report** genera en su lugar un único
    archivo autocontenido `ASSET_LEDGER_REPORT.html` en la raíz del
    proyecto, muestra su ruta en el panel y activa **Open HTML** para
    abrirlo en el navegador. **Stats** muestra las estadísticas del
    registro (número de entradas, distribución por origen/tipo/herramienta/
    licencia, proporción de IA y cobertura de archivos) en la salida del
-   panel.
+   panel. **List** muestra todas las entradas del registro (ruta, tipo,
+   origen, herramienta, licencia) en la salida del panel.
 
 Debe estar instalado Python 3.9+. Es un prototipo: los comandos se
 ejecutan mediante `OS.execute`, así que el editor espera hasta que la
@@ -345,4 +357,4 @@ python -m unittest discover -s tests -v
 
 ## Licencia
 
-MIT. Consulta [LICENSE](LICENSE).
+MIT. Consulta [LICENSE](https://github.com/sik8h/godot-asset-ledger/blob/main/LICENSE).

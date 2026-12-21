@@ -4,16 +4,32 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "godot-asset-ledger"
-version = "1.1.0"
+version = "1.2.0"
 description = "Track where every Godot game asset came from; generate a Steam AI-disclosure draft, credits, and an audit report."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
 keywords = ["godot", "gamedev", "asset-ledger", "steam", "ai-disclosure", "license"]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Games/Entertainment",
+    "Topic :: Software Development :: Documentation",
 ]
+
+[project.urls]
+Homepage = "https://github.com/sik8h/godot-asset-ledger"
+Repository = "https://github.com/sik8h/godot-asset-ledger"
+Issues = "https://github.com/sik8h/godot-asset-ledger/issues"
+Changelog = "https://github.com/sik8h/godot-asset-ledger/blob/main/CHANGELOG.md"
 
 [project.scripts]
 godot-asset-ledger = "asset_ledger:main"

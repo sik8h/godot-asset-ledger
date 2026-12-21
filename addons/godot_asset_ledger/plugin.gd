@@ -18,6 +18,7 @@ var _report_button: Button
 var _html_report_button: Button
 var _open_html_button: Button
 var _stats_button: Button
+var _list_button: Button
 var _last_html_report_path := ""
 var _path_edit: LineEdit
 var _origin_option: OptionButton
@@ -104,7 +105,7 @@ func _enter_tree() -> void:
 
 	_report_button = Button.new()
 	_report_button.text = "Report"
-	_report_button.tooltip_text = "Generate STEAM_AI_DISCLOSURE.md, CREDITS.md, and AUDIT.md in the project root."
+	_report_button.tooltip_text = "Generate STEAM_AI_DISCLOSURE.md, ITCH_AI_DISCLOSURE.md, CREDITS.md, and AUDIT.md in the project root."
 	actions_row.add_child(_report_button)
 
 	_html_report_button = Button.new()
@@ -122,6 +123,11 @@ func _enter_tree() -> void:
 	_stats_button.text = "Stats"
 	_stats_button.tooltip_text = "Show ledger statistics: entry counts, origin/kind/tool/license breakdown, AI share, and file coverage."
 	actions_row.add_child(_stats_button)
+
+	_list_button = Button.new()
+	_list_button.text = "List"
+	_list_button.tooltip_text = "List every ledger entry: path, kind, origin, tool, and license."
+	actions_row.add_child(_list_button)
 
 	_status_label = Label.new()
 	_status_label.text = "Ready. The CLI remains the canonical interface; this panel is a prototype wrapper."
@@ -142,6 +148,7 @@ func _enter_tree() -> void:
 	_html_report_button.pressed.connect(_on_html_report_pressed)
 	_open_html_button.pressed.connect(_on_open_html_pressed)
 	_stats_button.pressed.connect(_on_stats_pressed)
+	_list_button.pressed.connect(_on_list_pressed)
 	_add_button.pressed.connect(_on_add_pressed)
 	_path_edit.text_submitted.connect(_on_add_submitted)
 	_license_edit.text_submitted.connect(_on_add_submitted)
@@ -199,6 +206,10 @@ func _on_open_html_pressed() -> void:
 
 func _on_stats_pressed() -> void:
 	_run_command("stats")
+
+
+func _on_list_pressed() -> void:
+	_run_command("list")
 
 
 func _on_add_submitted(_new_text: String) -> void:
@@ -327,6 +338,7 @@ func _set_buttons_disabled(disabled: bool) -> void:
 	_report_button.disabled = disabled
 	_html_report_button.disabled = disabled
 	_stats_button.disabled = disabled
+	_list_button.disabled = disabled
 	_add_button.disabled = disabled
 
 

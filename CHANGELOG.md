@@ -5,6 +5,155 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-21
+
+### Added
+
+- `list` gained evidence filters matching the new entry fields:
+  `--missing-credit` (empty credit line),
+  `--attribution-required yes/no/unknown` (unknown = obligation
+  not decided yet), and `--missing-license-checked-on` (no
+  recorded license check date). They combine with the existing
+  filters with AND, so
+  `list --attribution-required yes --missing-credit` shows exactly
+  the entries `scan` fails on.
+
+- Ledger entries gained two optional evidence / display-obligation
+  fields, additive so old ledgers and old CSV headers keep working:
+  `license_checked_on` (the YYYY-MM-DD date the license/source was
+  checked, empty when not recorded) and `attribution_required`
+  (true/false, or null = not decided yet, never guessed). Set them
+  with `add`/`update --license-checked-on` and
+  `--attribution-required yes/no/unknown`, or through CSV columns
+  of the same names. Invalid dates and non-boolean obligations are
+  rejected at load/add/update/CSV import (exit 2). `scan` now
+  fails on entries that require attribution but have an empty
+  credit line (`attribution_missing_credit`, also in the GitHub
+  annotation format, baselines, AUDIT.md, and the JSON report).
+  The Steam and itch.io disclosure drafts and CREDITS.md gained an
+  "Evidence and attribution" section (AI entries with a source URL
+  / license check date, entries that must display attribution,
+  undecided count), and the JSON report carries the same counts as
+  `evidence` inside both `ai_disclosure` and `itch_disclosure`
+  (`schema_version` stays 1).
+
+- `report` (Markdown format) now also writes
+  `ITCH_AI_DISCLOSURE.md` next to the Steam draft: the same
+  ledger mapped onto itch.io's generative AI disclosure answers
+  (yes/no plus Graphics / Sound / Text & Dialog / Code areas and
+  a paste-ready project-page description). Kinds that do not map
+  cleanly (font, other, mixed without a known kind breakdown)
+  are listed as needing a manual category instead of being
+  guessed. Code is not recorded in the ledger, so it is answered
+  with the new `--itch-code yes/no` option (or the `itch_code`
+  config key, independent of the Steam confirmed answers);
+  without an answer it stays a confirm item and no blanket
+  no-AI claim is made. The JSON report carries the same answers
+  in a new `itch_disclosure` object (`uses_ai`, `categories`,
+  `unmapped_paths`; unconfirmed values are `null`), additive so
+  `schema_version` stays 1. The draft states it is not legal
+  advice and points at the current itch.io requirements.
+  The paste-ready block is withheld while the Code answer is
+  missing or manual-category items could still add an area, so
+  it never asserts a complete area list early; in the JSON
+  report, undecided asset categories are `null` (not `false`)
+  while `unmapped_paths` is non-empty. `--format html` now
+  carries the same itch.io summary, including the
+  `--itch-code` answer, instead of dropping it.
+- `report` can now write a confirmed Steam AI disclosure,
+  `ai-disclosure.md`, next to the worksheet draft: answer
+  `--live-generated yes/no` and `--store-ai yes/no` (plus
+  `--guardrails TEXT` when live-generated is yes and
+  `--store-ai-details TEXT` when store-ai is yes), or set the
+  matching `live_generated` / `store_ai` / `guardrails` /
+  `store_ai_details` config keys. The confirmed file answers every
+  checklist question with exactly one declaration and contains no
+  placeholders or unchosen options, so it can be handed to a
+  checker such as steam-release-doctor's `--ai-disclosure` as-is
+  (verified locally: no SRD033–SRD038 findings in all eight
+  AI/live/store combinations). With no answers only the worksheet
+  is written; partial or inconsistent answers are an error
+  (exit 2) and write nothing.
+- The JSON report's `ai_disclosure` now also carries the confirmed
+  answers as `live_generated` / `store_ai` / `guardrails` /
+  `store_ai_details` (null when unconfirmed), so a checker can read
+  them from JSON instead of parsing the disclosure text; when both
+  answers are confirmed, `confirm_before_submitting` is empty.
+  `schema_version` stays 1: fields were only added, none removed or
+  changed in meaning.
+- The Godot editor plugin panel gained a **List** button next to
+  Stats; it runs the CLI `list` command and shows every ledger
+  entry (path, kind, origin, tool, license) in the panel output.
+
+### Fixed
+
+- Invalid glob character classes no longer crash with a
+  traceback: a reversed range such as `[z-a].png` in an entry
+  path or a config `exclude` pattern is now rejected with a
+  clear error naming the pattern and exit code 2 (checked at
+  ledger load and at `add`/`update`/CSV import, so the bad
+  pattern never gets recorded). Odd but valid classes (`[[]`,
+  `[]]`, `[a-]`, unclosed `[`) keep their previous meaning.
+  Found by fuzz audit re-run (8,000 cases, 27 crashes of this
+  one kind, 2026-12-20); no data was lost, it was a read path.
+- **Data-loss fix (fast-reflect candidate):** a ledger containing a
+  lone surrogate character (for example a `"\ud800"` escape in JSON)
+  is now rejected at load with a clear error and exit code 2,
+  instead of crashing file-writing commands with a traceback. All
+  file writes (ledger, reports, CSV, baseline) are now atomic: text
+  is encoded first, written to a temporary file in the same
+  directory, and moved into place, so a failed or interrupted write
+  can no longer truncate the existing ledger to zero bytes. Found
+  by fuzz audit (8,000 cases, 2026-12-19). The config file and
+  the scan baseline get the same load-time rejection, with the
+  offending location named (for example `config.exclude[0]`,
+  `baseline.problems[0].path`) and exit code 2.
+- HTML report tables no longer crush short columns: the
+  ten-column ledger-entries table uses fixed layout with
+  per-column width shares and a minimum width, headers never
+  wrap mid-word (`model`, `human_edited` stay whole), and wide
+  tables scroll sideways inside their container on narrow
+  screens instead of squeezing or overflowing the page.
+
+### Changed
+
+- License-spelling warnings now recognize 109 common SPDX
+  identifiers (up from 36), covering font, data, older Creative
+  Commons, and source-available licenses met on game assets, plus
+  19 common `WITH` exception identifiers (for example
+  `GPL-2.0-only WITH Classpath-exception-2.0`). Near-miss
+  suggestions also cover deprecated bare GNU identifiers
+  (`GPL-3.0` → `GPL-3.0-only`), `+` or-later spellings
+  (`GPL-3.0+` → `GPL-3.0-or-later`), and shorthands such as
+  `CDDL`, `SSPL`, and `BSD 4`. Identifiers are from the official
+  SPDX License List; free-form license wording still never warns.
+- Packaging metadata prepared for a future PyPI release (not yet
+  published): `pyproject.toml` gained project URLs (homepage,
+  repository, issues, changelog) and fuller classifiers, README
+  links to sibling files are now absolute GitHub URLs so they also
+  work in the PyPI project description, and a `MANIFEST.in` makes
+  the source distribution include the changelog, translated
+  READMEs, the editor plugin, docs, the example project, and the
+  tests.
+- Project walking computes each directory's relative path once by
+  string prefix instead of calling `Path.relative_to` for every
+  file and directory (the walk hotspot at 10,000 files); scan,
+  report, and stats output is unchanged.
+- Glob matching narrows candidates by each pattern's literal
+  prefix (exact and casefolded prefix ranges over the sorted file
+  list) instead of matching every asset file against every glob
+  entry; scan, report, and stats output is unchanged, including
+  case-insensitive Windows spellings.
+- `report --format json` no longer audits the project twice: the
+  statistics section reuses the report's own audit result instead
+  of walking and glob-matching the whole project a second time
+  (about 1.9x faster at 10,000 files / 1,000 entries; output is
+  unchanged).
+- `docs/demo.md` re-recorded against 1.1.0: twelve commands,
+  a mixed-kind glob entry showing file-count and estimated kind
+  breakdown in `stats` and the Steam disclosure draft, and the
+  plugin panel's List button.
+
 ## [1.1.0] - 2026-12-19
 
 ### Added

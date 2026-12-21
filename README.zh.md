@@ -1,11 +1,11 @@
 # godot-asset-ledger
 
-[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh.md) · [Español](README.es.md)
+[English](https://github.com/sik8h/godot-asset-ledger/blob/main/README.md) · [한국어](https://github.com/sik8h/godot-asset-ledger/blob/main/README.ko.md) · [日本語](https://github.com/sik8h/godot-asset-ledger/blob/main/README.ja.md) · [简体中文](https://github.com/sik8h/godot-asset-ledger/blob/main/README.zh.md) · [Español](https://github.com/sik8h/godot-asset-ledger/blob/main/README.es.md)
 
-记录 Godot 游戏中每个素材的来源，并把这份记录转换成 Steam AI
+记录 Godot 游戏中每个素材的来源，并把这份记录转换成 Steam 和 itch.io 的 AI
 披露声明草稿、致谢名单和审计报告。
 
-Steam 要求每一款发布的游戏申报其包含的 AI 生成内容。在提交时凭记忆
+Steam 和 itch.io 要求每一款发布的游戏以不同的分类申报其包含的 AI 生成内容。在提交时凭记忆
 回答，正是披露出错的原因。本工具在项目内维护一份纯 JSON 台账
 （`asset-ledger.json`）：为每个素材（或用 glob 批量表示的一组素材）
 记录它是什么、是否由 AI 制作、使用的工具和模型、许可证以及致谢
@@ -40,7 +40,7 @@ python /path/to/asset_ledger.py add "assets/ui/**" --origin self-made \
 #    发现问题时退出码为 1，可直接接入 CI。
 python /path/to/asset_ledger.py scan .
 
-# 4. 生成 STEAM_AI_DISCLOSURE.md、CREDITS.md、AUDIT.md。
+# 4. 生成 STEAM_AI_DISCLOSURE.md、ITCH_AI_DISCLOSURE.md、CREDITS.md、AUDIT.md。
 #    即使审计发现问题，文件仍会写出，但此时退出码为 1
 #    （审计通过时为 0）。
 python /path/to/asset_ledger.py report .
@@ -62,19 +62,21 @@ python ../asset_ledger.py report .
 | `init [project]` | 创建空的 `asset-ledger.json`（`--force` 覆盖）。`--scan` 会按文件夹把项目资产文件分组为 glob 条目预先填充（来源 `third-party`、许可证留空、附待确认 TODO 备注）；`--exclude 模式` 与 `scan` 相同。 |
 | `add <文件\|文件夹\|glob>...` | 记录素材。指定文件夹会添加其中全部素材文件；加 `--as-glob` 则记录为一条 `文件夹/**`。重复项会被跳过。`--from-csv 文件` 导入 `export-csv` 写出的 CSV 行（空单元格用其他 `add` 选项补齐）。`--from-attribution 文件` 从现有的 `ATTRIBUTION.md` 等 Markdown 表格（`File|Source|Author|License` 及其常见变体）导入记录；重复项会被跳过，无法解析的行会按行号报告，退出码为 1。 |
 | `export-csv [project]` | 将台账导出为 CSV 以便用电子表格编辑（`--out 文件`，默认 `asset-ledger.csv`，`-` 输出到标准输出）。可用 `add --from-csv` 重新导入。 |
-| `scan [project]` | 将项目与台账对照审计。发现问题退出码为 1。`--json` 输出机器可读结果，`--exclude 模式`（可重复）追加排除项。`--format github` 为 CI 输出 GitHub Actions `::error` 注释（每个问题一行）。接近标准 SPDX 写法但不准确的许可证写法（例如 `MIT License`、`CC BY`）会产生警告并建议正确写法；加上 `--strict-license` 后这些警告计为问题（退出码 1）。`--write-baseline 文件` 会把当前问题作为已知问题记录到 JSON 中，并以退出码 0 结束。之后使用 `--baseline 文件` 时，已知问题只报告而不导致失败，只有新问题会使退出码为 1，消失的问题会报告为已解决。 匹配到文件但没有资产文件的 glob 条目只会警告（不会失败；`--json` 中的 `empty_entries`、GitHub 格式的 `::warning`，也会记入基线）。标题只显示项目文件夹名；`--show-path` 显示完整路径，`--no-show-path` 优先于配置只显示文件夹名。 |
-| `report [project]` | 写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`（`--out 目录` 指定位置）。即使审计发现问题也会写出文件；有问题退出码为 1，通过为 0。指定 `--format html` 时，改为写出单个自包含文件 `ASSET_LEDGER_REPORT.html`（审计结果、条目列表和 AI 披露摘要；无外部资源），而不是三个 Markdown 文件。 指定 `--format json` 时，改为写出供脚本和 CI 使用的单个文件 `ASSET_LEDGER_REPORT.json`（带架构版本的审计结果、统计、AI 披露摘要和条目列表），而不是三个 Markdown 文件。 `--no-notes` 会在所有格式中省略台账备注；不加时，带 TODO 标记的备注会输出 stderr 警告。glob 条目会标注实际文件数，`kind: mixed` 条目会标注按扩展名估算的种类分布。 |
+| `scan [project]` | 将项目与台账对照审计。发现问题退出码为 1。`--json` 输出机器可读结果，`--exclude 模式`（可重复）追加排除项。`--format github` 为 CI 输出 GitHub Actions `::error` 注释（每个问题一行）。接近所识别的 109 种 SPDX 写法（另含 19 种 `WITH` 例外写法）但不准确的许可证写法（例如 `MIT License`、`CC BY`、`GPL-3.0`）会产生警告并建议正确写法；加上 `--strict-license` 后这些警告计为问题（退出码 1）。`--write-baseline 文件` 会把当前问题作为已知问题记录到 JSON 中，并以退出码 0 结束。之后使用 `--baseline 文件` 时，已知问题只报告而不导致失败，只有新问题会使退出码为 1，消失的问题会报告为已解决。 匹配到文件但没有资产文件的 glob 条目只会警告（不会失败；`--json` 中的 `empty_entries`、GitHub 格式的 `::warning`，也会记入基线）。标题只显示项目文件夹名；`--show-path` 显示完整路径，`--no-show-path` 优先于配置只显示文件夹名。 |
+| `report [project]` | 写出 `STEAM_AI_DISCLOSURE.md`、`ITCH_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`（`--out 目录` 指定位置）。即使审计发现问题也会写出文件；有问题退出码为 1，通过为 0。指定 `--format html` 时，改为写出单个自包含文件 `ASSET_LEDGER_REPORT.html`（审计结果、条目列表和 AI 披露摘要；无外部资源），而不是四个 Markdown 文件。 指定 `--format json` 时，改为写出供脚本和 CI 使用的单个文件 `ASSET_LEDGER_REPORT.json`（带架构版本的审计结果、统计、AI 披露摘要和条目列表），而不是四个 Markdown 文件。 `--no-notes` 会在所有格式中省略台账备注；不加时，带 TODO 标记的备注会输出 stderr 警告。glob 条目会标注实际文件数，`kind: mixed` 条目会标注按扩展名估算的种类分布。同时给出确定答案 `--live-generated yes|no` 和 `--store-ai yes|no` 时（实时生成为 `yes` 时还需 `--guardrails TEXT`，商店 AI 为 `yes` 时还需 `--store-ai-details TEXT`），还会写出没有确认栏占位符的确定版 `ai-disclosure.md`；两个答案未全部确定时，只写出工作表草稿。在 `--format json` 中，`ai_disclosure` 还包含确定答案字段 `live_generated`、`store_ai`、`guardrails` 和 `store_ai_details`，未确定时为 `null`。`ITCH_AI_DISCLOSURE.md` 将记录的 AI 条目映射到 itch.io 的 Graphics / Sound / Text & Dialog 领域（font/other 以及种类分布未知的 mixed 会单列为需要手动分类，不会猜测）。Code 不记录在台账中，请用 `--itch-code yes|no`（或配置键 `itch_code`）回答；不回答时保留为确认项。JSON 报告中也包含同样的答案，位于 `itch_disclosure`。粘贴块会等到 Code 已回答且每个手动分类项都已分配后才给出，不会提前断言完整的领域列表；当 `unmapped_paths` 非空时，未决定的资产类别为 `null`，而不是 `false`。`--format html` 也包含同样的 itch.io 摘要，包括 `--itch-code` 的回答。 |
 | `merge 其他台账` | 将另一个台账合并到本项目台账：新增路径会被添加，相同条目会被跳过，同一路径的冲突会被报告并保留现有条目（有冲突时退出码为 1）。`--dry-run` 只报告不写入；`--json` 输出机器可读结果。 |
 | `diff 其他台账` | 不写入地将另一个台账与本项目台账比较：显示仅在对方、仅在本方以及逐字段的变更。相同时退出码为 0，不同为 1；`--json` 输出机器可读结果。 |
 | `remove <路径>...` | 按路径或 glob 删除已记录条目（优先精确匹配，否则不区分大小写）。台账中没有的路径会警告并使退出码为 1，但已记录的条目仍会被删除。`--dry-run` 只报告不写入。 |
 | `update <路径>` | 修改已记录条目的字段：`--new-path`、`--kind`、`--origin`、`--tool`、`--model`、`--license`、`--credit`、`--source-url`、`--human-edited`/`--no-human-edited`、`--notes`。只有给出的选项会改变；空字符串（`''`）可清空文本字段。`--dry-run` 只报告不写入。 |
-| `list [project]` | 以表格列出已记录条目，并显示显示数/总数。过滤条件可组合：`--origin`、`--kind`、`--tool 文本` 与 `--license 文本`（不区分大小写的子串）、`--missing-license`、`--ai`（仅 AI 来源）。`--json` 输出 `{count, total, entries}`。 |
+| `list [project]` | 以表格列出已记录条目，并显示显示数/总数。过滤条件可组合：`--origin`、`--kind`、`--tool 文本` 与 `--license 文本`（不区分大小写的子串）、`--missing-license`、`--ai`（仅 AI 来源），以及证据过滤条件 `--missing-credit`（credit 为空）、`--attribution-required yes|no|unknown`（`unknown`=未决定）、`--missing-license-checked-on`（未记录许可证核查日期）。`--json` 输出 `{count, total, entries}`。 |
 | `stats [project]` | 显示台账统计：条目数、按来源/种类/工具/许可证的分布、AI 占比、人工编辑占比和文件覆盖率。仅供参考（覆盖不全也退出码 0）；`--json` 输出机器可读结果，`--exclude 模式` 与 `scan` 相同。 占比同时按条目和按文件显示（`--json` 中的 `by_file`、`ai_files`、`ai_file_share`），种类分布也有按文件版本（`by_kind_files`），会把 `mixed` 条目按估算种类拆分。 |
 | `completion bash\|zsh\|powershell` | 输出所选 shell 的补全脚本（命令、选项和可选值）。安装说明在脚本开头的注释中。 |
 
 每个命令都支持 `--help`；`--version` 显示版本。
 
-可选默认值可放在项目根目录的 `asset-ledger.config.json` 中：`exclude`（目录名/glob 列表）、`strict_license`（`true`/`false`，`scan` 的默认值）和 `report_format`（`md`、`html` 或 `json`，`report` 的默认值）。命令行选项优先，但 `--exclude` 会追加到配置列表。未知键或类型错误会报错（退出码 2），不会被静默忽略。 `show_path`（`true`/`false`）决定 `scan`/`stats` 标题显示完整项目路径还是只显示文件夹名。
+可选默认值可放在项目根目录的 `asset-ledger.config.json` 中：`exclude`（目录名/glob 列表）、`strict_license`（`true`/`false`，`scan` 的默认值）和 `report_format`（`md`、`html` 或 `json`，`report` 的默认值）。命令行选项优先，但 `--exclude` 会追加到配置列表。未知键或类型错误会报错（退出码 2），不会被静默忽略。 `show_path`（`true`/`false`）决定 `scan`/`stats` 标题显示完整项目路径还是只显示文件夹名。`live_generated`/`store_ai`（`true`/`false`）和 `guardrails`/`store_ai_details`（字符串）提供确定的 Steam 披露答案，`itch_code`（`true`/`false`）提供确定的 itch.io Code 答案；命令行选项优先。
+
+所有文件写入都是原子性的，格式错误的台账会在写入前被拒绝，因此命令失败也不会截断你现有的台账。
 
 素材文件按扩展名识别：`png jpg jpeg webp svg tga bmp hdr exr`（纹理）、
 `glb gltf obj fbx stl dae`（模型）、`wav ogg mp3 flac opus`（音频）、
@@ -160,7 +162,7 @@ assets/textures/hero.png    texture  ai-generated  ExampleGen    v1     Commerci
 3 entries of 6 entries shown
 ```
 
-`report` 会写出 `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`；披露草稿中可直接粘贴的文本块如下：
+`report` 会写出 `STEAM_AI_DISCLOSURE.md`、`ITCH_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`；披露草稿中可直接粘贴的文本块如下：
 
 ```text
 This game contains content created with the help of AI tools that ships with the game and is consumed by players, in the following areas:
@@ -207,6 +209,12 @@ The game contains no illegal or infringing content, and its store page and marke
 - `tool` / `model` — AI 来源时，`scan` 会把空值报告为问题。
 - `license` — 对每条记录，`scan` 都会把空值报告为问题。
 - `credit`、`source_url`、`human_edited`、`notes` — 视情况记录。
+- `license_checked_on` / `attribution_required` — 可选证据字段：
+  上次核查许可证的日期（`YYYY-MM-DD`，空=未记录），以及是否必须
+  显示署名（`true`/`false`，`null`=未决定）。若必须署名但 `credit`
+  为空，`scan` 会报告问题。可用 `add`/`update` 的
+  `--license-checked-on`、`--attribution-required yes/no/unknown`
+  或同名 CSV 列记录。
 
 ## 披露草稿涵盖的范围
 
@@ -215,14 +223,16 @@ The game contains no illegal or infringing content, and its store page and marke
 记录。实时生成内容另有确认栏，要求你确认游戏运行时是否用 AI
 生成内容，若是，则描述防止非法内容的防护措施。
 
+两个答案都确定后，`ai-disclosure.md` 就是可供检查并据此提交的确定版；也可以通过 `--ai-disclosure` 原样传给 [steam-release-doctor](https://github.com/sik8h/steam-release-doctor) 做发布前检查。
+
 Steam 的规则会变化。提交前务必查阅 Steamworks 内容调查的现行文档，
 并自行修改草稿。本工具不构成法律建议。
 
 ## Godot 编辑器插件（原型）
 
 一个可选的编辑器包装位于
-[`addons/godot_asset_ledger/`](addons/godot_asset_ledger/)。它添加一个
-**Asset Ledger** 底部面板，带 **Add**、**Scan**、**Report**、**HTML Report** 和 **Stats** 控件，并在面板中
+[`addons/godot_asset_ledger/`](https://github.com/sik8h/godot-asset-ledger/tree/main/addons/godot_asset_ledger)。它添加一个
+**Asset Ledger** 底部面板，带 **Add**、**Scan**、**Report**、**HTML Report**、**Stats** 和 **List** 控件，并在面板中
 显示 CLI 的输出和退出码。上面的命令行工具仍是正式接口；插件只是
 调用它。
 
@@ -240,11 +250,12 @@ Steam 的规则会变化。提交前务必查阅 Steamworks 内容调查的现�
    前缀），选择 **Origin**，输入 **License**，然后点击 **Add**
    （或在 Path 或 License 字段按 Enter）。结果会显示在面板输出中。
 6. 点击 **Scan** 审计项目，或点击 **Report** 在项目根目录生成
-   `STEAM_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`。**HTML Report**
+   `STEAM_AI_DISCLOSURE.md`、`ITCH_AI_DISCLOSURE.md`、`CREDITS.md` 和 `AUDIT.md`。**HTML Report**
    则在项目根目录生成单个自包含文件 `ASSET_LEDGER_REPORT.html`，在面板中
    显示其路径，并启用 **Open HTML** 以便在浏览器中打开。**Stats** 在面板
    输出中显示台账统计（条目数、按来源/种类/工具/许可证的分布、AI 占比和
-   文件覆盖率）。
+   文件覆盖率）。**List** 在面板输出中显示台账的全部条目（路径、种类、
+   来源、工具、许可证）。
 
 需要安装 Python 3.9+。这是原型：命令通过 `OS.execute` 运行，编辑器会
 等到 CLI 结束。台账的创建和编辑暂时请用 CLI（`init`、`export-csv`，以及面板未
@@ -304,4 +315,4 @@ python -m unittest discover -s tests -v
 
 ## 许可证
 
-MIT。见 [LICENSE](LICENSE)。
+MIT。见 [LICENSE](https://github.com/sik8h/godot-asset-ledger/blob/main/LICENSE)。
