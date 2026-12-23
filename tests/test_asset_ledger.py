@@ -1361,6 +1361,7 @@ class TestScanGithubFormat(LedgerTestCase):
             "::notice title=Asset ledger scan::OK, no problems "
             "(1 asset file(s), 1 ledger entry)")
 
+    @unittest.skipIf(os.name == "nt", "Windows cannot create these names")
     def test_github_format_escapes_special_chars(self):
         self.init()
         # Comma/colon/percent in a file name must not break the
