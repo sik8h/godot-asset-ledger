@@ -3020,7 +3020,8 @@ class TestSurrogateAndAtomicWrites(LedgerTestCase):
         os.chmod(target, 0o640)
         al.write_text_no_symlink(target, "new\n")
         self.assertEqual(target.read_text(encoding="utf-8"), "new\n")
-        self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
+        if os.name != "nt":  # Windows only has a read-only bit
+            self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
         self.assertEqual(
             [p.name for p in self.project.iterdir()], ["out.txt"])
 
