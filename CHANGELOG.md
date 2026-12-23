@@ -5,6 +5,31 @@ All notable changes to godot-asset-ledger are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `report`, `export-csv`, and `scan --write-baseline` refuse to
+  replace an existing file that is not their own earlier output (for
+  example a hand-made `CREDITS.md`): exit 2, nothing written. The new
+  `--force` option replaces it anyway. Regenerating files written by
+  any earlier version works as before.
+
+### Fixed
+
+- Glob patterns with many wildcards (such as `*a*a*a*a*a*b`) no longer
+  take minutes to hours to match, and neither does importing an
+  attribution table with malformed links or very long cells. Matching
+  results are unchanged.
+
+### Added
+
+- CI runs the tests on Linux and Windows with Python 3.9 and 3.13.
+
+### Documentation
+
+- `docs/demo.md` was recorded again with 1.2.0.
+
 ## [1.2.0] - 2026-12-21
 
 ### Added

@@ -84,6 +84,8 @@ python ../asset_ledger.py report .
 `--exclude` 传入不带斜杠的名称（如 `--exclude vendor`）时，
 会排除任意深度的同名文件夹，因此 `a/vendor/` 也会被排除。
 
+`report`、`export-csv` 和 `scan --write-baseline` 不会覆盖并非由本工具写出的文件（例如手写的 `CREDITS.md`）：它们以退出码 2 停止，且不改动任何文件。重新生成以前的输出不受影响；如确需替换，请加 `--force`。
+
 ### 运行示例
 
 以下是随附 `example-project/`（6 条记录、6 个资产文件）的真实输出。审计无问题时退出码为 0；同一项目多出一个未记录文件时退出码为 1，在记录之前 CI 会失败。

@@ -1,6 +1,6 @@
 # Demo session
 
-Recorded 2026-12-19 from a real run of godot-asset-ledger 1.1.0
+Recorded 2026-12-23 from a real run of godot-asset-ledger 1.2.0
 against a six-asset project: four AI-generated files under
 `assets/ai/` (two textures, one model, one audio file, recorded as
 one mixed-kind glob entry), plus `assets/models/rock.glb` and
@@ -23,7 +23,7 @@ and `completion`. This session uses seven of them.
 
 ```console
 $ python asset_ledger.py --version
-godot-asset-ledger 1.1.0
+godot-asset-ledger 1.2.0
 # exit code 0
 
 $ python asset_ledger.py init .
@@ -44,6 +44,7 @@ unrecorded asset files: 2
   - assets/models/rock.glb
 entries with empty license: 0
 AI entries missing tool or model: 0
+entries requiring attribution but with no credit line: 0
 entries pointing at missing files: 0
 duplicate entries (same path recorded more than once): 0
 entries matching no asset files (warnings, not counted as problems): 0
@@ -62,6 +63,7 @@ ledger entries: 3
 unrecorded asset files: 0
 entries with empty license: 0
 AI entries missing tool or model: 0
+entries requiring attribution but with no credit line: 0
 entries pointing at missing files: 0
 duplicate entries (same path recorded more than once): 0
 entries matching no asset files (warnings, not counted as problems): 0
@@ -110,6 +112,7 @@ recorded asset files: 6 (100.0% coverage, 0 unrecorded)
 
 $ python asset_ledger.py report .
 wrote ./STEAM_AI_DISCLOSURE.md
+wrote ./ITCH_AI_DISCLOSURE.md
 wrote ./CREDITS.md
 wrote ./AUDIT.md
 audit: PASS (see AUDIT.md)

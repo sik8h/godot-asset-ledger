@@ -92,6 +92,8 @@ svg tga bmp hdr exr` (textura), `glb gltf obj fbx stl dae` (modelo),
 barra (p. ej. `--exclude vendor`) coincide con ese nombre a cualquier
 profundidad, así que también excluye `a/vendor/`.
 
+`report`, `export-csv` y `scan --write-baseline` nunca reemplazan un archivo que no escribieron, como un `CREDITS.md` hecho a mano: se detienen con código de salida 2 y no tocan ningún archivo. Regenerar salidas anteriores funciona como siempre; usa `--force` para reemplazarlo de todos modos.
+
 ### Ejemplo de salida
 
 Salida real del `example-project/` incluido (6 entradas, 6 archivos de recursos). Una auditoría sin problemas termina con código 0; el mismo proyecto con un archivo sin registrar añadido termina con código 1, así que CI falla hasta registrarlo.
