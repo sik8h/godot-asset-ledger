@@ -144,9 +144,62 @@ def validate_entry_path(path_str: str) -> str:
     return normalized
 
 
+# A backtracking regex tries every way to split the path between its
+# wildcards, which grows with the power of their number; above this
+# many, matching switches to _LinearGlob.
+MAX_REGEX_WILDCARDS = 2
+
+
+class _LinearGlob:
+    """Matches a many-wildcard glob in one pass over the path.
+
+    Tracks the set of pattern positions reachable after each character
+    as bits of an int instead of backtracking. ``tokens`` is a list of
+    (kind, regex): ``one`` consumes one character, ``any`` any number
+    of them, and ``opt`` none, making the next two tokens optional.
+    """
+
+    def __init__(self, tokens, flags: int):
+        self._chars = [re.compile(rx, flags) for _kind, rx in tokens]
+        self._any = sum(1 << i for i, (kind, _rx) in enumerate(tokens)
+                        if kind == "any")
+        self._opt = sum(1 << i for i, (kind, _rx) in enumerate(tokens)
+                        if kind == "opt")
+        self._accept = 1 << len(tokens)
+        self._masks = {}
+
+    def _closure(self, states: int) -> int:
+        while True:
+            optional = states & self._opt
+            grown = (states | (states & self._any) << 1
+                     | optional << 1 | optional << 3)
+            if grown == states:
+                return states
+            states = grown
+
+    def match(self, text: str):
+        states = self._closure(1)
+        for ch in text:
+            mask = self._masks.get(ch)
+            if mask is None:
+                mask = self._masks[ch] = sum(
+                    1 << i for i, rx in enumerate(self._chars)
+                    if rx.match(ch))
+            states &= mask
+            states = self._closure(
+                states & self._any | (states & ~self._any) << 1)
+            if not states:
+                return None
+        return True if states & self._accept else None
+
+
 @lru_cache(maxsize=512)
-def glob_to_regex(pattern: str, ignore_case: bool = False) -> "re.Pattern[str]":
-    """Translate a path glob (with ``**``) to a regex over POSIX paths.
+def glob_to_regex(pattern: str, ignore_case: bool = False):
+    """Compile a path glob (with ``**``) for matching POSIX paths.
+
+    Returns an object whose ``match(path)`` is not None when the glob
+    covers the whole path: a regex, or a _LinearGlob for patterns with
+    many wildcards, where a regex could take minutes to hours.
 
     ``ignore_case`` is the Windows fallback: NTFS preserves case but
     matches case-insensitively, so a ledger written as
@@ -158,21 +211,31 @@ def glob_to_regex(pattern: str, ignore_case: bool = False) -> "re.Pattern[str]":
             f"{pattern!r}"
         )
     i, n = 0, len(pattern)
+    last_bracket = pattern.rfind("]")
     out = []
+    tokens = []
+
+    def one(regex: str) -> None:
+        out.append(regex)
+        tokens.append(("one", regex))
+
     while i < n:
         ch = pattern[i]
         if ch == "*":
             if pattern.startswith("**/", i):
                 out.append("(?:.*/)?")
+                tokens += [("opt", "(?!)"), ("any", "."), ("one", "/")]
                 i += 3
             elif pattern.startswith("**", i):
                 out.append(".*")
+                tokens.append(("any", "."))
                 i += 2
             else:
                 out.append("[^/]*")
+                tokens.append(("any", "[^/]"))
                 i += 1
         elif ch == "?":
-            out.append("[^/]")
+            one("[^/]")
             i += 1
         elif ch == "[":
             j = i + 1
@@ -180,19 +243,18 @@ def glob_to_regex(pattern: str, ignore_case: bool = False) -> "re.Pattern[str]":
                 j += 1
             if j < n and pattern[j] == "]":
                 j += 1
-            while j < n and pattern[j] != "]":
-                j += 1
-            if j >= n:
-                out.append(re.escape(ch))
+            j = pattern.find("]", j) if j <= last_bracket else -1
+            if j < 0:
+                one(re.escape(ch))
                 i += 1
             else:
                 stuff = pattern[i + 1:j].replace("\\", "\\\\")
                 if stuff.startswith("!"):
                     stuff = "^" + stuff[1:]
-                out.append(f"[{stuff}]")
+                one(f"[{stuff}]")
                 i = j + 1
         else:
-            out.append(re.escape(ch))
+            one(re.escape(ch))
             i += 1
     flags = re.IGNORECASE if ignore_case else 0
     try:
@@ -201,7 +263,11 @@ def glob_to_regex(pattern: str, ignore_case: bool = False) -> "re.Pattern[str]":
         # meaning is already fixed by the translation above.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)
-            return re.compile("^" + "".join(out) + "$", flags)
+            regex = re.compile("^" + "".join(out) + "$", flags)
+            if (sum(kind == "any" for kind, _rx in tokens)
+                    > MAX_REGEX_WILDCARDS):
+                return _LinearGlob(tokens, flags)
+            return regex
     except re.error as exc:
         # e.g. a reversed character range: [z-a].png
         raise LedgerError(
@@ -516,6 +582,55 @@ def write_text_no_symlink(path: Path, text: str, **kwargs) -> None:
         raise
 
 
+def refuse_foreign_file(path: Path, is_own, force: bool) -> None:
+    """Raise unless ``path`` may be written.
+
+    A new path, an empty file, and a file ``is_own(text)`` recognizes
+    as earlier output of the same kind are fine; anything else is
+    somebody's own file and needs ``--force``.
+    """
+    try:
+        if force or not path.is_file() or path.stat().st_size == 0:
+            return
+        own = is_own(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        own = False
+    if not own:
+        raise LedgerError(
+            f"refusing to overwrite {path}: it does not look like "
+            f"earlier output of this command; rename it, choose a "
+            f"different output path, or pass --force to replace it"
+        )
+
+
+def _is_own_csv(text: str) -> bool:
+    return text.startswith("path,kind,origin,")
+
+
+def _is_own_baseline(text: str) -> bool:
+    data = json.loads(text)
+    return (isinstance(data, dict)
+            and data.get("tool") == "godot-asset-ledger"
+            and isinstance(data.get("problems"), list))
+
+
+def _is_own_report(name: str, text: str) -> bool:
+    """True for a report file ``report`` wrote under ``name``."""
+    if name == JSON_REPORT_NAME:
+        data = json.loads(text)
+        tool = data.get("tool") if isinstance(data, dict) else None
+        return (isinstance(tool, dict)
+                and tool.get("name") == "godot-asset-ledger")
+    if name == HTML_REPORT_NAME:
+        return "<h1>Asset ledger report</h1>" in text
+    # A generic heading alone could be the user's own; every report also
+    # names the ledger or, in the final disclosure, its Steam source.
+    marker = (STEAM_CONTENT_SURVEY_URL if name == FINAL_DISCLOSURE_NAME
+              else LEDGER_NAME)
+    return (text.split("\n", 1)[0].strip() == _REPORT_HEADINGS[name]
+            and marker in text)
+
+
 def save_ledger(path: Path, data: dict) -> None:
     try:
         write_text_no_symlink(
@@ -818,7 +933,9 @@ def _is_separator_row(cells: list) -> bool:
         re.fullmatch(r":?-{1,}:?", c.replace(" ", "")) for c in cells)
 
 
-_MD_LINK = re.compile(r"\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+# Lengths are bounded so a cell full of "[" cannot take quadratic time.
+_MD_LINK = re.compile(r"\[([^\]]{0,500})\]\(([^)\s]{1,2000})"
+                      r"(?:\s{1,20}\"[^\"]{0,500}\")?\)")
 _URL = re.compile(r"https?://[^\s)>\]]+")
 
 
@@ -899,7 +1016,7 @@ def _attribution_entry(row: dict, defaults: dict) -> dict:
         raise LedgerError("file/path cell is empty")
     # "assets/sprites/player/*" style rows stay globs; a trailing
     # " (12 files)" style annotation is dropped.
-    path_str = re.sub(r"\s+\(\d+ files?\)$", "", path_str)
+    path_str = re.sub(r"(?<!\s)\s+\(\d+ files?\)$", "", path_str)
 
     notes_parts = []
     source_raw = row.get("source", "")
@@ -1576,6 +1693,8 @@ def cmd_export_csv(args) -> int:
     out_path = Path(args.out) if args.out else project / "asset-ledger.csv"
     if not out_path.is_absolute():
         out_path = Path.cwd() / out_path
+    refuse_foreign_file(out_path, _is_own_csv,
+                        getattr(args, "force", False))
     try:
         write_text_no_symlink(out_path, text, newline="")
     except OSError as exc:
@@ -2310,6 +2429,8 @@ def cmd_scan(args) -> int:
                    _configured_excludes(config, args.exclude))
     if write_baseline:
         items = _problem_items(result)
+        refuse_foreign_file(Path(write_baseline), _is_own_baseline,
+                            getattr(args, "force", False))
         _write_baseline(Path(write_baseline), items)
         if fmt == "json":
             print(json.dumps(
@@ -3941,6 +4062,15 @@ def build_json_report(project: Path, ledger: dict, result: dict,
     }
 
 
+_REPORT_HEADINGS = {
+    "STEAM_AI_DISCLOSURE.md": "# Steam AI Disclosure — draft",
+    ITCH_DISCLOSURE_NAME: "# itch.io AI Disclosure — draft",
+    "CREDITS.md": "# Credits and licenses",
+    "AUDIT.md": "# Asset ledger audit",
+    FINAL_DISCLOSURE_NAME: "# Steam AI Disclosure",
+}
+
+
 def render_json_report(project: Path, ledger: dict, result: dict,
                        stats: dict = None, generated_on=None,
                        include_notes=True, answers: dict = None,
@@ -4021,6 +4151,12 @@ def cmd_report(args) -> int:
                 f"refusing to write through a symlink: {out_dir / name} "
                 f"(remove the link or choose a different output path)"
             )
+    # Same for a file the user wrote, e.g. a hand-made CREDITS.md.
+    for name in outputs:
+        refuse_foreign_file(
+            out_dir / name,
+            lambda text, name=name: _is_own_report(name, text),
+            getattr(args, "force", False))
     # Encode every output before writing any, so one unencodable
     # report cannot leave a half-written set behind.
     for name, text in outputs.items():
@@ -4069,6 +4205,11 @@ def build_parser() -> argparse.ArgumentParser:
                        help="project directory (default: current directory)")
         p.add_argument("--ledger", default=None,
                        help=f"ledger file (default: <project>/{LEDGER_NAME})")
+
+    def force_option(p):
+        p.add_argument("--force", action="store_true",
+                       help="replace an existing output file even if it "
+                            "was not written by this command")
 
     p_init = sub.add_parser("init", help="create an empty asset-ledger.json")
     common(p_init)
@@ -4145,6 +4286,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("--out", default=None, metavar="FILE",
                           help="output CSV file (default: "
                                "<project>/asset-ledger.csv; '-' for stdout)")
+    force_option(p_export)
     p_export.set_defaults(func=cmd_export_csv)
 
     p_scan = sub.add_parser(
@@ -4196,6 +4338,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "name (the config file's show_path "
                              "sets the default; --no-show-path "
                              "overrides it)")
+    force_option(p_scan)
     p_scan.set_defaults(func=cmd_scan)
 
     p_report = sub.add_parser(
@@ -4262,6 +4405,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="required with --store-ai yes: what store/marketing "
              "material was made with which tool (or the "
              "store_ai_details config key)")
+    force_option(p_report)
     p_report.set_defaults(func=cmd_report)
 
     p_merge = sub.add_parser(

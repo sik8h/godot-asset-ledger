@@ -89,6 +89,8 @@ exr` (texture), `glb gltf obj fbx stl dae` (model), `wav ogg mp3 flac opus`
 scans. An `--exclude` pattern without a slash (e.g. `--exclude vendor`)
 matches that name at any depth, so it also excludes `a/vendor/`.
 
+`report`, `export-csv`, and `scan --write-baseline` never replace a file they did not write themselves, such as a hand-made `CREDITS.md`: they stop with exit code 2 and leave every file untouched. Regenerating earlier output works as usual; pass `--force` to replace the file anyway.
+
 ### Example output
 
 Real output from the bundled `example-project/` (6 entries, 6 asset files). A clean audit exits 0; the same project with one unrecorded file added exits 1, so CI fails until the file is recorded.

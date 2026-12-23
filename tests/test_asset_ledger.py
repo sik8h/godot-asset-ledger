@@ -7,8 +7,10 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -3853,3 +3855,136 @@ class TestEvidenceAttribution(LedgerTestCase):
         self.assertIn("license_checked_on", text.splitlines()[0])
         parsed = al.parse_csv_entries(text, {})
         self.assertEqual(parsed[0]["attribution_required"], None)
+
+
+class TestOverwriteGuard(LedgerTestCase):
+    MINE = "# Credits\n\nThanks to my family.\n"
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = al.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def setUp(self):
+        super().setUp()
+        self.write_asset("assets/a.png")
+        self.run_cli("init", str(self.project))
+        self.run_cli("add", "assets/a.png", "--project", str(self.project),
+                     "--origin", "self-made", "--license", "Own work")
+
+    def test_report_keeps_hand_made_credits(self):
+        credits_file = self.project / "CREDITS.md"
+        credits_file.write_text(self.MINE, encoding="utf-8")
+        code, _, err = self.run_cli("report", str(self.project))
+        self.assertEqual(code, 2)
+        self.assertIn("CREDITS.md", err)
+        self.assertIn("--force", err)
+        self.assertEqual(credits_file.read_text(encoding="utf-8"), self.MINE)
+        # Nothing else was written either.
+        self.assertFalse((self.project / "AUDIT.md").exists())
+        self.assertEqual(
+            self.run_cli("report", str(self.project), "--force")[0], 0)
+        self.assertIn("Not legal advice",
+                      credits_file.read_text(encoding="utf-8"))
+
+    def test_same_heading_alone_is_not_our_file(self):
+        (self.project / "CREDITS.md").write_text(
+            "# Credits and licenses\n\nMusic: me\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("report", str(self.project))[0], 2)
+
+    def test_every_output_can_be_regenerated(self):
+        project = str(self.project)
+        baseline = str(self.project / "known.json")
+        for argv in (
+                ("report", project),
+                ("report", project, "--live-generated", "no",
+                 "--store-ai", "no"),
+                ("report", project, "--format", "html"),
+                ("report", project, "--format", "json"),
+                ("export-csv", project),
+                ("scan", project, "--write-baseline", baseline)):
+            with self.subTest(argv=argv[2:] or argv[0]):
+                self.assertEqual(self.run_cli(*argv)[0], 0)
+                code, _, err = self.run_cli(*argv)
+                self.assertEqual(code, 0, err)
+
+    def test_generated_report_with_crlf_is_still_ours(self):
+        # git with core.autocrlf checks the file out with CRLF.
+        self.run_cli("report", str(self.project))
+        path = self.project / "CREDITS.md"
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        self.assertEqual(self.run_cli("report", str(self.project))[0], 0)
+
+    def test_foreign_targets_refused_for_all_formats(self):
+        project = str(self.project)
+        for argv, name in (
+                (("report", project, "--format", "html"),
+                 al.HTML_REPORT_NAME),
+                (("report", project, "--format", "json"),
+                 al.JSON_REPORT_NAME),
+                (("export-csv", project), "asset-ledger.csv"),
+                (("export-csv", project, "--out",
+                  str(self.project / "sales.csv")), "sales.csv"),
+                (("scan", project, "--write-baseline",
+                  str(self.project / "package.json")), "package.json")):
+            for content in (b'{"name": "mine"}', b"\xff\xfe\x00binary"):
+                with self.subTest(name=name, content=content):
+                    target = self.project / name
+                    target.write_bytes(content)
+                    self.assertEqual(self.run_cli(*argv)[0], 2)
+                    self.assertEqual(target.read_bytes(), content)
+                    self.assertEqual(self.run_cli(*argv, "--force")[0], 0)
+                    target.unlink()
+
+    def test_empty_file_is_not_protected(self):
+        (self.project / "CREDITS.md").write_bytes(b"")
+        self.assertEqual(self.run_cli("report", str(self.project))[0], 0)
+
+
+class TestLinearTimeMatching(unittest.TestCase):
+    def test_many_wildcards_do_not_backtrack(self):
+        start = time.monotonic()
+        self.assertFalse(al.entry_matches("*a" * 30 + "b", "a" * 200))
+        self.assertTrue(al.entry_matches("*a" * 30, "a" * 200))
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_linear_matcher_agrees_with_regex(self):
+        patterns = [
+            "**/*_*_*.png", "a/**/b/**/*.*", "*?*?*", "**/a**/*b*",
+            "*[ab]*[!c]*", "**/**/**/x", "*.*.*", "/**/*/*", "***a*b",
+        ]
+        paths = [
+            "", "a", "x", "a/x", "a/b/c.png", "a/q/b/r/s.t", "A_b_c.PNG",
+            "d/a_b_c.png", "/a", "//", "/x/y/z", "ab/cb", "a.b.c", "abab",
+            "a/b/x.y", "aab", "x/a/yb",
+        ]
+        with mock.patch.object(al, "MAX_REGEX_WILDCARDS", 99):
+            al.glob_to_regex.cache_clear()
+            regexes = {(p, ic): al.glob_to_regex(p, ic)
+                       for p in patterns for ic in (False, True)}
+        with mock.patch.object(al, "MAX_REGEX_WILDCARDS", 0):
+            al.glob_to_regex.cache_clear()
+            linear = {key: al.glob_to_regex(*key) for key in regexes}
+        al.glob_to_regex.cache_clear()
+        for key, regex in regexes.items():
+            self.assertIsInstance(linear[key], al._LinearGlob)
+            for path in paths:
+                self.assertEqual(linear[key].match(path) is not None,
+                                 regex.match(path) is not None,
+                                 (key, path))
+
+    def test_malformed_attribution_cells(self):
+        start = time.monotonic()
+        for cell in ("[" * 100000, "[a](b" + " " * 100000,
+                     " " * 100000 + "x", '[a](b "' * 15000):
+            al._clean_cell(cell)
+            al._cell_url(cell)
+            with contextlib.suppress(al.LedgerError):
+                al._attribution_entry({"path": "x" + cell + "x"}, {})
+        self.assertLess(time.monotonic() - start, 20)
+        self.assertEqual(al._clean_cell("[Rock](https://e.example/r)"), "Rock")
+        self.assertEqual(al._cell_url('[R](https://e.example/r "t")'),
+                         "https://e.example/r")
+
