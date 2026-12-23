@@ -971,7 +971,7 @@ class TestWindowsFixes(LedgerTestCase):
         # distinct files; exact matches win and nothing is flagged.
         self.write_asset("assets/Crate.GLB")
         self.write_asset("ASSETS/crate.glb")
-        if len(list((self.project / "assets").iterdir())) != 1:
+        if (self.project / "assets" / "crate.glb").exists():
             self.skipTest("filesystem is case-insensitive")
         self.write_ledger([self.entry("assets/Crate.GLB"),
                            self.entry("ASSETS/crate.glb")])
@@ -2736,7 +2736,7 @@ class TestStatsByFileEmptyGlobShowPath(LedgerTestCase):
             code, out, _err = self.run_cmd(
                 cmd, self.project, "--show-path")
             self.assertEqual(code, 0)
-            self.assertIn(f"project: {self.project}\n", out)
+            self.assertIn(f"project: {self.project.resolve()}\n", out)
 
     def test_show_path_config_and_cli_override(self):
         self.make_glob_project()
@@ -2744,7 +2744,7 @@ class TestStatsByFileEmptyGlobShowPath(LedgerTestCase):
             json.dumps({"show_path": True}), encoding="utf-8")
         code, out, _err = self.run_cmd("scan", self.project)
         self.assertEqual(code, 0)
-        self.assertIn(f"project: {self.project}\n", out)
+        self.assertIn(f"project: {self.project.resolve()}\n", out)
         code, out, _err = self.run_cmd(
             "scan", self.project, "--no-show-path")
         self.assertEqual(code, 0)
